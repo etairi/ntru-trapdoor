@@ -22,9 +22,11 @@ ntru-trapdoor is research code, version 0.1.
 - **Not audited.** No independent review of the code has taken place.
 - **Checked against fn-dsa.** At Falcon-1024's parameters, the preimage sampler reproduces Thomas
   Pornin's [fn-dsa](https://github.com/pornin/rust-fn-dsa) signatures bit for bit.
-- **No constant-time guarantee.** The sampler keeps Falcon's isochronous structure and rounds
-  without library calls, but native floating point, the rejection loops and key generation run
-  in variable time. See the [security notes](docs/security.md).
+- **SampPre in constant time at the PCS set, key generation not.** Since 0.2.0 the preimage
+  sampler at `Params::PCS` reads a fixed number of random bytes per trial and, with the feature
+  `constant-time`, runs the same operations on every trial, as far as native floating point is
+  constant time. Key generation runs in variable time: generate keys offline. See the
+  [security notes](docs/security.md).
 - **Distribution.** The sampling tables and rejection steps are exact. The floating-point error
   of the fast Fourier sampler is measured, not bounded a priori. See
   [distribution and precision](docs/precision.md).
@@ -58,8 +60,31 @@ chooses SIMD kernels at run time, with the same outputs, in the crate's only mod
 
 The environment variable `NTRU_TRAPDOOR_SCALAR` keeps the portable code.
 
-Without the `simd` feature the crate forbids `unsafe` code. Its only dependencies are `zeroize`
-and, for key generation, `num-bigint`, `num-integer` and `num-traits`.
+Without the `simd` feature the crate forbids `unsafe` code. Its only dependencies are `zeroize`,
+for key generation `num-bigint`, `num-integer` and `num-traits`, and with the feature
+`constant-time` `side-channel-toolkit`.
+
+## Constant time
+
+The feature `constant-time` is off by default, because it costs time. Turn it on wherever someone
+who must not learn the key may measure how long SampPre or the handling of a secret key takes,
+as on a user's device or on a machine shared with others:
+
+```toml
+ntru-trapdoor = { version = "0.2", features = ["constant-time"] }
+```
+
+It selects the measures against timing side channels that cost time (the base draw's test for a
+tie without a branch, the Bernoulli test's threshold on every trial, the comparison of preimages
+without an early exit, the scan of the whole table of the sampler of `f` and `g`, and the CRT's
+mask hidden from the compiler), and it runs SampPre, the expansion of a secret key and its
+decoding and checks with Arm's DIT set, through side-channel-toolkit. On an Apple M4, SampPre
+took 2 % less time with the feature than without it at `Params::PCS` and 3 % more at
+Falcon-1024, the expansion of a secret key 4 % more, and key generation about 15 % more. The
+feature `zeroize`, on by default, wipes secrets by itself, on drop and in the scratch buffers of
+an operation (explicit calls of `zeroize` wipe either way). Both keep the outputs: without them
+the crate is faster, runs in variable time and leaves secrets in freed memory. See the [security
+notes](docs/security.md).
 
 ## Quick start
 

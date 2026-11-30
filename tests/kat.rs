@@ -2,12 +2,13 @@
 //! targets.
 //!
 //! SampPre derives its coins from (key, target, seed) under the label
-//! `ntru-trapdoor/v1/samp-pre` (src/sign.rs). LTYZ25 (cited by the paper) shows that the same
+//! `ntru-trapdoor/v2/samp-pre` (src/sign.rs, `v1` up to 0.1.4, whose sampler read the stream
+//! lazily). LTYZ25 (cited by the paper) shows that the same
 //! coins on the same target under slightly different floating-point arithmetic can give two
 //! lattice points whose difference leaks the key. So the map (key, target, seed) -> s must be
 //! fixed for a given label: **if `samp_pre_known_answers` fails after a change, the change
 //! altered SampPre's outputs (its arithmetic, tables or use of the stream), and the label in
-//! src/sign.rs must move to the next version (`v2`, ...) before the new answers are pinned.**
+//! src/sign.rs must move to the next version (`v3`, ...) before the new answers are pinned.**
 //! A change of `trapgen_known_answers` alone (a new key for the same seed) is harmless, but the
 //! keys of the SampPre test change with it, so that test must be re-pinned too.
 //!
@@ -79,13 +80,13 @@ fn samp_pre_known_answers() {
     let want = [
         (
             Params::PCS,
-            "a08df50fa53f0b02875b9c53b10ecb651c3394b0307795c7df95667cad8e2c69",
-            [14617776345, 14423212561, 14514700041],
+            "982d6c8ea3f1b1f2ec09bae9f6cf87fb793724ceb2bbd18b63861b0536847273",
+            [14925622655, 14908836305, 14608063701],
         ),
         (
             Params::FALCON_1024,
-            "4fbe684b3d71e5185680fcf2dab166e8d847bc5965f7d3a4664f3b60e3f85771",
-            [58095581, 57560538, 59100624],
+            "2cde0dfbfbeb3265725810202fd52c3ab622c5389ea9c68a7b842311e8274a86",
+            [57063194, 61175989, 56354684],
         ),
     ];
     for (p, want_s, want_norms) in want {

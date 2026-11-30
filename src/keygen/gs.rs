@@ -45,7 +45,8 @@ pub(crate) fn ortho_sq_norm(params: &Params, f: &[i16], g: &[i16]) -> f64 {
     let s = pairwise_sum(&d[..n / 2]);
     let q = params.q as f64;
     let n2 = (2.0 * q * q / n as f64) * s;
-    // Slice wipes (`crate::poly::wipe_vec`): `Vec::zeroize` costs about ten times more.
+    // Slice wipes (`crate::poly::wipe_vec`, with the feature `zeroize`): `Vec::zeroize` costs
+    // about ten times more.
     crate::wipe::vec(&mut fx);
     crate::wipe::vec(&mut gx);
     crate::wipe::vec(&mut d);

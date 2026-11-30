@@ -143,6 +143,7 @@ impl SecretKey {
     /// [`Error::InvalidParams`], [`Error::InvalidLength`], [`Error::InvalidEncoding`],
     /// [`Error::InvalidKey`].
     pub fn from_bytes(params: &Params, bytes: &[u8]) -> Result<SecretKey, Error> {
+        let _dit = crate::dit::dit();
         params.validate()?;
         if bytes.len() != sk_bytes(params) {
             return Err(Error::InvalidLength);

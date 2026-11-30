@@ -19,7 +19,7 @@
 //! from an integer in some coordinate (which a valid key never produces) is discarded like a
 //! too-long one. The tests check $`A\,s=t`$ on every output.
 //!
-//! Seeds (design.md §5.1): `seed* = SHAKE256("ntru-trapdoor/v1/samp-pre" || key_id ||
+//! Seeds (design.md §5.1): `seed* = SHAKE256("ntru-trapdoor/v2/samp-pre" || key_id ||
 //! encode(t) || seed)` (64 bytes), and attempt `k` reads `Shake256Prng::from_parts([seed*,
 //! [k]])`; a repeated seed with another target or key gives unrelated randomness (hedging, as
 //! fn-dsa's lib.rs:285-295, with the target in place of the message representative).
@@ -56,7 +56,7 @@ use crate::{Error, ExpandedKey, Preimage, PublicKey, RqPoly};
 
 /// Domain-separation label of the per-call seed (design.md §5.1). Bump the version whenever
 /// `tests/kat.rs` changes (module documentation, "Versioning of the coins").
-const SAMP_PRE_LABEL: &[u8] = b"ntru-trapdoor/v1/samp-pre";
+const SAMP_PRE_LABEL: &[u8] = b"ntru-trapdoor/v2/samp-pre";
 
 /// The rounding guard of step 4: the largest accepted distance between a coordinate of the
 /// `f64` lattice point and its nearest integer.
@@ -75,6 +75,7 @@ const ROUND_GUARD: f64 = 1.0 / 1024.0;
 /// after `params.samppre_max_attempts` attempts (never observed at the PCS set: the
 /// probability per attempt is below $`2^{-5000}`$).
 pub fn samp_pre(ek: &ExpandedKey, t: &RqPoly, seed: &[u8; 32]) -> Result<Preimage, Error> {
+    let _dit = crate::dit::dit();
     if !t.matches(&ek.params) {
         return Err(Error::Mismatch);
     }
@@ -144,6 +145,7 @@ fn samp_pre_group(
     ek: &ExpandedKey,
     group: &[(&RqPoly, &[u8; 32])],
 ) -> Vec<Result<Preimage, Error>> {
+    let _dit = crate::dit::dit();
     if group.len() < 2
         || ek.params.samppre_max_attempts == 0
         || group.iter().any(|(t, _)| !t.matches(&ek.params))
@@ -159,7 +161,7 @@ fn samp_pre_group(
         .map(|(t, seed)| [SAMP_PRE_LABEL, &ek.key_id, &t.to_bytes(), &seed[..]].concat())
         .collect();
     let refs: Vec<&[u8]> = msgs.iter().map(|m| m.as_slice()).collect();
-    // The seeds go straight into a buffer wiped on drop.
+    // The seeds go straight into a buffer wiped on drop (the feature `zeroize`).
     let mut seeds = Secret::new(vec![[0u8; 64]; group.len()]);
     crate::prng::shake256_parallel(&refs, &mut seeds);
     drop(refs);
@@ -200,9 +202,8 @@ fn samp_pre_group(
 }
 
 /// The PRNG blocks to squeeze ahead for one attempt: about as many as an attempt reads, which
-/// is $`2d\,(b+1)/(136\,a)`$ for a base draw of $`b`$ bytes and an acceptance rate $`a`$ per
-/// trial (one Bernoulli byte per trial), plus one. At the presets, 215 and 285 against 214.3 and
-/// 283.5 read on average (400 attempts each, standard deviations 2.8 and 3.9). Any value gives
+/// is $`2d\,(b+e)/(136\,a)`$ for a base draw of $`b`$ bytes, a Bernoulli test of $`e`$ bytes
+/// and an acceptance rate $`a`$ per trial, plus one. Any value gives
 /// the same outputs: blocks squeezed ahead and not read are dropped, and an attempt that reads
 /// more squeezes the next ones itself. Not inlined: its rounding up takes a call into the C
 /// library on x86-64 without SSE4.1, on public values, and `tools/sampler_branches.py` refuses
@@ -213,7 +214,8 @@ fn presqueeze_blocks(params: &crate::Params) -> usize {
         crate::params::BaseSampler::HalfGauss3_1 => 0.633687,
         crate::params::BaseSampler::Falcon1_8205 => 0.584958,
     };
-    let bytes = (2 * params.n()) as f64 * (params.base.bytes_per_draw() + 1) as f64 / acceptance;
+    let per_trial = params.base.bytes_per_draw() + params.base.bernoulli_bytes();
+    let bytes = (2 * params.n()) as f64 * per_trial as f64 / acceptance;
     (bytes / 136.0).ceil() as usize + 1
 }
 
@@ -224,6 +226,7 @@ fn presqueeze_blocks(params: &crate::Params) -> usize {
 /// (lib.rs:509-744): this is the entry point of the fn-dsa parity tests. Panics if `t` is not
 /// in the key's ring.
 pub fn samp_pre_attempt<P: Prng>(ek: &ExpandedKey, t: &RqPoly, prng: &mut P) -> Option<Preimage> {
+    let _dit = crate::dit::dit();
     #[cfg(all(feature = "simd", target_arch = "x86_64"))]
     if let Some(s) = crate::simd::samp_pre_attempt_v3(ek, t, prng) {
         return s;
@@ -305,8 +308,8 @@ macro_rules! samp_pre_with_fn {
                     sat(0i64.saturating_sub(r as i64))
                 })
                 .collect();
-            // A slice wipe (one volatile pass). `Vec::zeroize` would also wipe the capacity byte by
-            // byte, about 9 us here [measured, sign/README.md].
+            // A slice wipe (one volatile pass, with the feature `zeroize`). `Vec::zeroize` would
+            // also wipe the capacity byte by byte, about 9 us here [measured, sign/README.md].
             wipe::slice(&mut buf);
             let s = Preimage { s0, s1 };
             // On `None` the preimage is wiped when dropped.

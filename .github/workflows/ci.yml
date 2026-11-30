@@ -22,6 +22,8 @@ jobs:
       - run: cargo fmt --all -- --check
       - run: cargo clippy --locked --all-targets -- -D warnings
       - run: cargo clippy --locked --all-targets --features simd,parallel -- -D warnings
+      - run: cargo clippy --locked --all-targets --features constant-time,simd,parallel -- -D warnings
+      - run: cargo clippy --locked --all-targets --no-default-features -- -D warnings
       - run: cargo doc --locked --no-deps
         env:
           RUSTDOCFLAGS: -D warnings
@@ -43,6 +45,10 @@ jobs:
       # The SIMD kernels (AVX2 on the x86-64 runners, NEON on the arm and macOS ones), which
       # must give the same outputs: the known-answer and parity tests run with them.
       - run: cargo test --locked --features simd
+      # With the feature `constant-time` (off by default), and without `zeroize`: the same
+      # outputs again.
+      - run: cargo test --locked --features constant-time
+      - run: cargo test --locked --no-default-features
   ignored:
     # The twelve long tests (statistics, many keys, the long fn-dsa parity run), about 95 s
     # in all on an Apple M4. They run on every push rather than nightly.
@@ -54,9 +60,10 @@ jobs:
       - run: cargo test --locked --release -- --ignored
   branches:
     # The compiled base sampler does not branch on the draw: tools/sampler_branches.py reads
-    # the optimized LLVM IR, default build and simd, with both toolchains (another LLVM may
-    # compile the same source differently). On x86-64 it also reads the machine code for calls
-    # of the C library's floor and rounding functions in SampPre.
+    # the optimized LLVM IR, with the feature `constant-time`, without and with simd, with
+    # both toolchains (another LLVM may compile the same source differently). On x86-64 it
+    # also reads the machine code for calls of the C library's floor and rounding functions
+    # in SampPre.
     strategy:
       fail-fast: false
       matrix:
@@ -68,8 +75,8 @@ jobs:
       - uses: dtolnay/rust-toolchain@master
         with:
           toolchain: ${{ matrix.toolchain }}
-      - run: python3 tools/sampler_branches.py
-      - run: python3 tools/sampler_branches.py --features simd
+      - run: python3 tools/sampler_branches.py --features constant-time
+      - run: python3 tools/sampler_branches.py --features constant-time,simd
   cross:
     # The library for i686 (32-bit usize) and wasm32. A check only: the tests' Criterion
     # dependency needs a C compiler for the target.

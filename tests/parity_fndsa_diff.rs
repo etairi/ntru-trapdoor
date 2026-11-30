@@ -11,7 +11,7 @@
 //! 4. signature-format checks: reject if some `|s1_i| > 840` or `comp_encode(s2)` does not fit.
 //!
 //! This crate's `samp_pre(ek, t, seed32)` decomposes as
-//! 1. `seed* = SHAKE256("ntru-trapdoor/v1/samp-pre" || key_id || encode(t) || seed32)`, 64 bytes;
+//! 1. `seed* = SHAKE256("ntru-trapdoor/v2/samp-pre" || key_id || encode(t) || seed32)`, 64 bytes;
 //! 2. per attempt `k`: `P*_k = SHAKE256(seed* || k)`, the target `t` is fixed;
 //! 3. the same core, `hazmat::samp_pre_attempt(ek, t, P*_k)`, returning `(s0, s1)`.
 //!
@@ -1046,7 +1046,7 @@ fn key_id(sk: &SecretKey) -> [u8; 32] {
 }
 
 /// The public `samp_pre` by its specification (src/sign.rs, design.md §5.1), on fn-dsa's PRNG:
-/// seed* = SHAKE256("ntru-trapdoor/v1/samp-pre" || key_id || encode(t) || seed), 64 bytes, and
+/// seed* = SHAKE256("ntru-trapdoor/v2/samp-pre" || key_id || encode(t) || seed), 64 bytes, and
 /// attempt k runs the core on SHAKE256(seed* || k). `encode(t)` is fn-dsa's `modq_encode` here.
 fn samp_pre_by_spec(
     ek: &ExpandedKey,
@@ -1061,7 +1061,7 @@ fn samp_pre_by_spec(
     assert_eq!(enc, t.to_bytes(), "encode(t) is modq_encode at q = 12289");
     let mut seed_star = [0u8; 64];
     fn_shake(
-        &[b"ntru-trapdoor/v1/samp-pre", kid, &enc, seed],
+        &[b"ntru-trapdoor/v2/samp-pre", kid, &enc, seed],
         &mut seed_star,
     );
     for k in 0..p.samppre_max_attempts.min(256) {

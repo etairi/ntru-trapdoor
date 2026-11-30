@@ -4,6 +4,56 @@ All notable changes to this crate. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); the crate follows
 [Semantic Versioning](https://semver.org/).
 
+## [0.2.0] - 2026-11-30
+
+SampPre's outputs change: its sampler is at version 2 and its seed label is
+`ntru-trapdoor/v2/samp-pre`. Keys, products and encodings are those of 0.1.4. Every output is the
+same with and without the new features.
+
+### Changed
+
+- **SampPre in constant time at `Params::PCS`.** The width-3.1 base reads 16 PRNG bytes per draw,
+  the sign bit and the top 127 bits of its 192-bit uniform value, and compares them with every
+  entry of the table without a branch. The low 65 bits are read only on a tie of the top bits,
+  of probability at most 41 · 2^-127 per draw, where version 1 read 8 bytes and its low bits on
+  a tie of the top 63 bits (2^-58.1). The Bernoulli test reads a whole `u64` and compares it with
+  the threshold, which it computes on every trial, where version 1 compared byte by byte from
+  the top and computed the threshold only when the first byte did not decide. The distributions
+  are those of version 1. Version 1's reads and path depended on the draw and the threshold,
+  and jointly with the trial's outcome its time did as well. SampPre at the PCS set takes
+  about 1.9 times as long on an Apple M4 (`docs/security.md`). `Params::FALCON_1024` keeps
+  fn-dsa's sampler, for the bit-exact parity tests, and its outputs change through the label
+  alone.
+- `BaseSampler::bytes_per_draw` is 16 for the width-3.1 base, and `BaseSampler::bernoulli_bytes`
+  gives the bytes of its Bernoulli test (8, and 1 for fn-dsa's in the typical case).
+- `tools/sampler_branches.py` reads 128-bit comparisons, their 64-bit halves, and comparisons
+  with entries loaded from a table that a rolled loop scans (a branch there was invisible to it
+  before), and says how many tables it read. Mutations of the scan (an early exit, an early
+  return on a tie) make it fail.
+
+### Added
+
+- The feature `constant-time`, off by default: the measures against timing side channels that
+  cost time. These are the base draw's test for a tie from the sums of its count (0.1.3), the
+  comparison of `Preimage`s without an early exit (0.1.4), and a scan of every entry of the
+  table of the sampler of `f` and `g`, with the sign applied by a mask, and, new, the CRT's
+  mask for a negative value made opaque to the compiler: rustc 1.100.0 compiled it on x86-64 to
+  a branch on the sign of every coefficient of the norm that `is_invertible` takes of `f`
+  when a secret key is decoded or built from its parts (found by Memcheck), and, new, Arm's
+  data-independent timing (DIT) around SampPre, each group of `samp_pre_batch` on the thread
+  that runs it, `ExpandedKey::new` and the decoding and checks of a secret key, through the guard
+  of side-channel-toolkit 0.1, a dependency of the feature only. Without it, the
+  base draw tests the tie by an OR of equalities, preimages compare with an early exit and the
+  sampler of `f` and `g` searches its table by bisection, faster and in variable time.
+- `ExpandedKey::new` checks its leaves and takes their extremes (`leaf_sigma_range`) by masks,
+  in every build, with the same results: `f64::min` and `f64::max` compiled to branches on the
+  leaves.
+- The feature `zeroize`, on by default: the wiping that happens by itself, on drop (secret keys,
+  expanded keys, PRNG states, preimages) and of the scratch buffers of an operation. Explicit
+  calls of `Zeroize::zeroize` and the `Zeroizing` buffer of `SecretKey::to_bytes` wipe either
+  way. Without the feature, `SecretKey`, `ExpandedKey` and `Preimage` do not implement
+  `ZeroizeOnDrop`.
+
 ## [0.1.4] - 2026-11-27
 
 Side-channel and wiping fixes, with the same outputs. For the same inputs and seeds, every key,

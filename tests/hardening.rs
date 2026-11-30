@@ -281,7 +281,8 @@ impl Prng for Replay {
 /// centre 0, a base draw V = 0 with sign 1 gives z0 = 41, z = 42, and x = 91.95, so the exact
 /// acceptance probability is 2^-132.6 and the exact 64-bit threshold is 0. With the all-zero
 /// Bernoulli bytes fn-dsa's saturated BerExp accepts (threshold 1); this sampler rejects, and
-/// the next, ordinary trial decides.
+/// the next, ordinary trial decides. The stream has the layout of the sampler's version 2: 16
+/// bytes per base draw (25 on a tie) and 8 per Bernoulli test.
 #[test]
 fn far_tail_trial_is_rejected() {
     let params = Params::PCS;
@@ -289,19 +290,21 @@ fn far_tail_trial_is_rejected() {
     while isigma * params.sigma_min > 1.0 {
         isigma = f64::from_bits(isigma.to_bits() - 1);
     }
-    // Trial 1: V = 0 (w = sign bit 1; the fallback reads two zero u64 and one zero byte), then
-    // eight zero Bernoulli bytes. Trial 2: H = 2^63 - 1 (z0 = 0), sign 0 (z = 0), x = 0, and a
-    // Bernoulli byte 0 that accepts at once.
+    // Trial 1: V = 0 (a u64 with the sign bit 1, a zero u64, and on the tie of the top 127
+    // bits with the last entry's a zero u64 and a zero byte), then a zero Bernoulli u64.
+    // Trial 2: top bits all ones (z0 = 0), sign 0 (z = 0), x = 0, and a Bernoulli u64 of 0
+    // that accepts.
     let mut bytes = vec![1u8, 0, 0, 0, 0, 0, 0, 0];
     bytes.extend_from_slice(&[0u8; 17]);
     bytes.extend_from_slice(&[0u8; 8]);
     bytes.extend_from_slice(&[0xFE, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF]);
-    bytes.push(0);
+    bytes.extend_from_slice(&[0xFF; 8]);
+    bytes.extend_from_slice(&[0u8; 8]);
     let mut prng = Replay(bytes, 0);
     let mut samp = SamplerZ::new(&params, &mut prng);
     let z = samp.sample(0.0, isigma);
     assert_eq!((z, samp.trials()), (0, 2));
-    assert_eq!(prng.1, 8 + 17 + 8 + 8 + 1);
+    assert_eq!(prng.1, 8 + 17 + 8 + 16 + 8);
 }
 
 /// H-5: the attempt cap of the one-byte counter, the redacted `Debug` output, the prepared `h`,

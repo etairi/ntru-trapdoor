@@ -5,6 +5,7 @@
 
 use core::fmt;
 
+#[cfg(feature = "zeroize")]
 use zeroize::ZeroizeOnDrop;
 use zeroize::{DefaultIsZeroes, Zeroize};
 
@@ -236,8 +237,8 @@ impl fmt::Debug for PreparedRqPoly {
 /// ($`A=[1\mid h]`$), as signed integer coefficients.
 ///
 /// In the PCS the preimage is the credential holder's secret witness, so it is wiped on drop
-/// (elements and spare capacity, one volatile pass). Equality compares every coefficient,
-/// without an early exit.
+/// (elements and spare capacity, one volatile pass, with the feature `zeroize`). With the
+/// feature `constant-time`, equality compares every coefficient, without an early exit.
 /// `Debug` prints the degree only.
 #[derive(Clone)]
 pub struct Preimage {
@@ -263,12 +264,16 @@ impl Drop for Preimage {
     }
 }
 
+#[cfg(feature = "zeroize")]
 impl ZeroizeOnDrop for Preimage {}
 
 impl PartialEq for Preimage {
-    /// Equal halves, in a time that depends on the lengths only: every pair of coefficients
-    /// enters one difference, read once at the end.
+    /// Equal halves. With the feature `constant-time` the time depends on the lengths only:
+    /// every pair of coefficients enters one difference, read once at the end.
     fn eq(&self, other: &Preimage) -> bool {
+        if !cfg!(feature = "constant-time") {
+            return self.s0 == other.s0 && self.s1 == other.s1;
+        }
         if self.s0.len() != other.s0.len() || self.s1.len() != other.s1.len() {
             return false;
         }

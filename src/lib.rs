@@ -77,15 +77,30 @@
 //!
 //! SampPre keeps fn-dsa's isochronous sampler (fixed-length table scans, a Bernoulli test scaled
 //! by $`\sigma_{\min}/\sigma'`$), and takes its floors and roundings without library calls and
-//! its Bernoulli estimate without a branch. Native `f64` arithmetic, the rejection loops and key
-//! generation (binary-search CDT, big-integer NTRUSolve, the checks of a candidate in `f64`) are
-//! variable time. The
+//! its Bernoulli estimate without a branch. At [`Params::PCS`] its sampler reads a fixed number
+//! of bytes per trial and, with the feature `constant-time`, runs the same operations on every
+//! trial (version 2, the seed label `ntru-trapdoor/v2/samp-pre`), so that SampPre there is
+//! constant time as far as `f64` arithmetic is. [`Params::FALCON_1024`] keeps fn-dsa's Bernoulli
+//! test, for the parity tests. Native `f64` arithmetic, the rejection loops and key
+//! generation (big-integer NTRUSolve, the checks of a candidate in `f64`, and without the feature
+//! `constant-time` the bisection of the table of the sampler of $`f,g`$) are variable time. The
 //! ring arithmetic uses masks, and the reductions of signed integers modulo $`q`$ divide by
 //! nothing. The inverse reveals only whether an element is a unit. [`PreparedRqPoly::mul_ternary`]
 //! also reveals whether its operand is ternary. Secret keys, expanded keys, PRNG states and
 //! preimages are wiped on drop. NTRUSolve's intermediates are not: num-bigint cannot wipe its
 //! buffers, and the crate's own limb buffers are left as well (docs/security.md).
-
+//!
+//! ## Features
+//!
+//! - `constant-time` (default): the measures against timing side channels that cost time, with
+//!   the same outputs as without them: the base draw's test for a tie from the sums of its count,
+//!   the constant-time comparison of [`Preimage`]s and the full-table scan of the sampler of
+//!   $`f,g`$. Without it these are faster and run in variable time.
+//! - `zeroize` (default): the wiping that happens by itself, on drop and of the scratch buffers of
+//!   an operation. Explicit calls of [`zeroize::Zeroize::zeroize`] and the
+//!   [`zeroize::Zeroizing`] buffers that the API returns wipe either way.
+//! - `simd`: SIMD kernels chosen at run time, with the same outputs.
+//! - `parallel`: [`samp_pre_batch`] on rayon's thread pool, with the same outputs.
 //!
 //! ## Credits
 //!
@@ -110,6 +125,8 @@ mod params;
 mod poly;
 pub mod tables;
 mod wipe;
+// Arm's DIT around the computations on secrets (the feature `constant-time`).
+mod dit;
 
 // R_q, FFT, PRNG, sampler, expanded key, SampPre and Verify.
 mod ffsamp;

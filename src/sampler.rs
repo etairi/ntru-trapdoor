@@ -9,21 +9,27 @@
 //! split $`\mu=s+r`$ ($`s=\lfloor\mu\rfloor`$), set $`dss=\texttt{isigma}^2/2`$ and
 //! $`ccs=\sigma_{\min}\cdot\texttt{isigma}`$, then loop: draw $`(z_0,b)`$ from the base
 //! half-Gaussian, $`z=b+(2b-1)z_0`$, $`x=(z-r)^2\,dss-z_0^2/(2\sigma_0^2)`$, accept with
-//! probability $`ccs\cdot e^{-x}`$ (`ber_exp`), return $`s+z`$.
+//! probability $`ccs\cdot e^{-x}`$ (the Bernoulli test), return $`s+z`$.
+//!
+//! **Version 2** (0.2.0, the seed label `ntru-trapdoor/v2/samp-pre`). At the width-3.1 base
+//! of [`crate::Params::PCS`] a trial reads a fixed number of PRNG bytes, 16 for the base draw
+//! and 8 for the Bernoulli test, where version 1 read 8 for the draw and from 1 to 8 for the
+//! test: the bytes it read depended on the draw and on the threshold, and so, jointly with the
+//! trial's outcome, did its time. The distributions are those of version 1, the outputs are
+//! not. Falcon's base keeps fn-dsa's reads, for the bit-exact parity tests.
 //!
 //! Base samplers ([`crate::BaseSampler`]):
 //! - `HalfGauss3_1` (new): $`z_0=\#\{j:V<T_j\}`$ for $`V`$ uniform on $`[0,2^{192})`$ over
-//!   the 41 rows of [`crate::tables::BASE_3_1_192`], drawn lazily. One `next_u64` $`w`$ gives
-//!   the sign $`b=w\bmod2`$ and the top 63 bits $`H=\lfloor w/2\rfloor`$ of $`V`$. A branch-free
-//!   scan of fixed length compares $`H`$ with the top 63 bits $`H_j=\lfloor T_j/2^{129}\rfloor`$
-//!   of the 28 entries where they are nonzero (the other 13 entries have $`H_j=0`$: they can
-//!   only tie, when $`H=0`$, and never count). The scan counts the entries above $`H`$, and a
-//!   second sum over every entry tells whether $`H`$ equals one of them (`scan_top`). If it
-//!   equals none and $`H\ne0`$, $`z_0`$ is decided ($`V<T_j\iff H<H_j`$). Otherwise
-//!   (probability at most $`29\cdot2^{-63}=2^{-58.1}`$ per draw) the low 129 bits of $`V`$ are
-//!   drawn (two `next_u64`, then the low bit of `next_u8`) and the full 192-bit comparison
-//!   decides. The distribution is exactly that of the 192-bit table. A draw takes 8 PRNG bytes
-//!   (25 in the rare fallback). The fallback's branch leaks only that rare event. The tie is not
+//!   the 41 rows of [`crate::tables::BASE_3_1_192`]. Two `next_u64` give the sign $`b`$ (the low
+//!   bit of the first) and the top 127 bits $`H`$ of $`V`$. A branch-free scan of fixed length
+//!   compares $`H`$ with the top 127 bits $`H_j=\lfloor T_j/2^{65}\rfloor`$ of every entry: two
+//!   counts, of the entries above $`H`$ and of those at least $`H`$, which differ exactly when
+//!   $`H`$ equals one of them (`scan_top127`). If it equals none, $`z_0`$ is decided
+//!   ($`V<T_j\iff H<H_j`$). Otherwise (probability at most $`41\cdot2^{-127}`$ per draw, the
+//!   last entry, below $`2^{65}`$, tying with $`H=0`$) the low 65 bits of $`V`$ are drawn (one
+//!   `next_u64`, then the low bit of `next_u8`) and the full 192-bit comparison decides. The
+//!   distribution is exactly that of the 192-bit table. A draw takes 16 PRNG bytes (25 on a
+//!   tie), and only that event, of negligible probability, shows in the time. The tie is not
 //!   tested by comparing $`H`$ with each $`H_j`$ for equality: compilers turn that test into a
 //!   tree of branches on $`H`$ (`tools/sampler_branches.py` checks the compiled code).
 //! - `Falcon1_8205`: fn-dsa's `gaussian0` (one `next_u64`, one `next_u16`, and the 31+24+24-bit
@@ -35,7 +41,7 @@
 //! The base is dispatched once per leaf draw (one perfectly predictable branch), into a loop
 //! that is monomorphised per base: there is no branch per trial.
 //!
-//! **Far tail of `ber_exp`** (a deliberate difference from fn-dsa). With
+//! **Far tail of the threshold** (a deliberate difference from fn-dsa). With
 //! $`x=s\ln2+r`$, fn-dsa saturates $`s`$ at 63, so for $`x\ge64\ln2`$ it accepts with
 //! probability $`2^{-64}`$ (or 0) where the exact value $`ccs\,e^{-x}`$ is smaller, down to
 //! $`2^{-133}`$ at the PCS leaves: far-tail outputs are over-weighted by up to $`2^{69}`$. That is
@@ -48,6 +54,15 @@
 //! the outcome differs from fn-dsa's only when $`s\ge64`$ and the 8 Bernoulli bytes are all zero
 //! (about $`2^{-96}`$ per trial), which the parity tests cannot reach. fn-dsa's reduction never
 //! yields $`r<0`$ for $`s\le63`$ (design.md §0, finding 1), so it is ported without a clamp.
+//!
+//! **Bernoulli test.** The threshold $`z\approx2^{64}ccs\,e^{-x}`$ (`threshold`, FACCT's
+//! polynomial) is compared with a uniform 64-bit value $`w`$: accept when $`w<z`$. fn-dsa's
+//! `ber_exp` reads $`w`$ lazily, a byte at a time from the top until one differs from $`z`$'s,
+//! which takes one byte in 255 of 256 trials. That is the test of Falcon's base. The width-3.1
+//! base reads all 8 bytes at once and compares them in full ([`ber_exp_full`]), the same
+//! decision on the same uniform value with a fixed consumption. With the feature
+//! `constant-time` it computes the threshold on every trial. Without it, it takes the shortcut
+//! below on the top byte of $`w`$.
 //!
 //! **First-byte shortcut.** `ber_exp` compares a uniform 64-bit value with the threshold
 //! $`z\approx2^{64}ccs\,e^{-x}`$ from the top byte down, and the first byte decides in all but
@@ -62,19 +77,25 @@
 //! result and the bytes read are those of `ber_exp` (lemma of the 2026-11-18 study: a paper
 //! proof whose numerical steps are certified with interval arithmetic, the window logic checked
 //! in Lean, and 6.4e9 inputs compared in Rust). Leaves outside that range of `ccs`, and
-//! negative or NaN `x`, take `ber_exp` itself.
+//! negative or NaN `x`, take `ber_exp` itself. Falcon's base takes the shortcut in every build,
+//! as version 1 did, and the width-3.1 base only without the feature `constant-time`, on the
+//! top byte of its whole `u64`, with the decisions of the full comparison
+//! (`ber_exp_full_equals_full_comparison`).
 //!
 //! **Preconditions** (enforced for every leaf by [`crate::ExpandedKey::new`]):
 //! $`\sigma_{\min}\le\sigma'`$ (so $`ccs\le1`$) and $`\sigma'<\sigma_0`$ with a $`2^{-40}`$ rounding
 //! margin (so $`x\ge0`$). Outside them the output distribution is wrong; the sampler does not
 //! check them itself (as fn-dsa).
 //!
-//! **Side channels** (as fn-dsa): full table scans; the acceptance probability per trial is
-//! independent of $`\sigma'`$ and $`\mu`$ (0.633687 for the PCS base, 0.584958 for Falcon's
-//! [computed, design.md §2]); the lazy byte comparison in `ber_exp` leaks only accept or reject.
-//! The first-byte shortcut computes FACCT's polynomial in 2 of 256 trials, whatever the inputs.
-//! Jointly with the trial's outcome that event depends on the inputs, as the lazy comparison's
-//! second byte already does. Native `f64` arithmetic may be variable-time on some CPUs.
+//! **Side channels.** Full table scans, and an acceptance probability per trial that does not
+//! depend on $`\sigma'`$ or $`\mu`$ (0.633687 for the PCS base, 0.584958 for Falcon's
+//! [computed, design.md §2]), so the number of trials depends on neither. At the width-3.1 base
+//! with the feature `constant-time`, a trial runs the same operations whatever its draw and its
+//! threshold, except on a tie of the top 127 bits (probability at most $`41\cdot2^{-127}`$),
+//! as far as native `f64` arithmetic is constant time, which it is not on every processor
+//! (subnormal operands, for one). Falcon's base keeps fn-dsa's test: its lazy comparison and
+//! the shortcut's exact path (in 2 of 256 trials) depend, jointly with the trial's outcome, on
+//! the inputs, which the parity at Falcon's parameters requires.
 //!
 //! Used by the tests through `hazmat`: [`LeafSampler`], [`SamplerZ`].
 
@@ -145,7 +166,9 @@ impl<'a, P: Prng> SamplerZ<'a, P> {
             let t = z as f64 - r;
             let mut x = (t * t) * dss;
             x -= ((z0 * z0) as f64) * B::INV_2SQRSIGMA0;
-            let accept = if shortcut {
+            let accept = if !B::FN_DSA {
+                ber_exp_full::<P, ROUND>(self.prng, x, ccs, shortcut)
+            } else if shortcut {
                 ber_exp_shortcut::<P, ROUND>(self.prng, x, ccs)
             } else {
                 ber_exp(self.prng, x, ccs)
@@ -264,7 +287,12 @@ impl<F: FnMut(f64, f64) -> i32> LeafSampler for FnSampler<F> {
 trait BaseGauss {
     /// $`1/(2\sigma_0^2)`$.
     const INV_2SQRSIGMA0: f64;
-    /// Draws $`(z_0, b)`$, in code for 64-bit vector comparisons if `WIDE` ([`scan_top`]).
+    /// Whether the Bernoulli test is fn-dsa's, with its lazy comparison ([`ber_exp`]), for the
+    /// bit-exact parity at Falcon's parameters, rather than the full comparison of
+    /// [`ber_exp_full`].
+    const FN_DSA: bool;
+    /// Draws $`(z_0, b)`$. `WIDE` says that the code is compiled for 64-bit vector comparisons
+    /// (aarch64, x86-64-v3), which no base uses at present.
     fn draw<P: Prng, const WIDE: bool>(prng: &mut P) -> (i32, i32);
 }
 
@@ -274,80 +302,44 @@ struct HalfGauss31;
 /// The base table: 41 entries of 192 bits, `[high, middle, low]` 64-bit limbs.
 const BASE: &[[u64; 3]; 41] = &tables::BASE_3_1_192;
 
-/// The number of entries whose top 63 bits $`H_j=\lfloor T_j/2^{129}\rfloor`$ are nonzero: a
-/// prefix of the table, which is non-increasing.
-const BASE_NZ: usize = count_top63_nonzero(BASE);
+/// The top 127 bits $`H_j=\lfloor T_j/2^{65}\rfloor`$ of every entry.
+const BASE_TOP127: [u128; 41] = top127(BASE);
 
-/// $`H_j`$ for those entries.
-const BASE_HI63: [u64; BASE_NZ] = top63_prefix(BASE);
-
-/// Whether some entry has $`H_j=0`$ (it ties with $`H=0`$).
-const BASE_HAS_ZERO_TOP: bool = BASE_NZ < BASE.len();
-
-const fn count_top63_nonzero(t: &[[u64; 3]]) -> usize {
-    let mut k = 0;
-    while k < t.len() && (t[k][0] >> 1) != 0 {
-        k += 1;
-    }
-    // The table is non-increasing, so no later entry has nonzero top bits.
-    let mut i = k;
-    while i < t.len() {
-        assert!(t[i][0] >> 1 == 0);
-        i += 1;
-    }
-    k
-}
-
-const fn top63_prefix<const N: usize>(t: &[[u64; 3]]) -> [u64; N] {
-    let mut out = [0u64; N];
+const fn top127(t: &[[u64; 3]; 41]) -> [u128; 41] {
+    let mut out = [0u128; 41];
     let mut i = 0;
-    while i < N {
-        out[i] = t[i][0] >> 1;
+    while i < 41 {
+        out[i] = ((t[i][0] as u128) << 63) | (t[i][1] >> 1) as u128;
         i += 1;
     }
     out
 }
 
-/// The fixed-length scan on the top bits $`H`$ of a draw: $`z_0=\#\{j:H<H_j\}`$ (the entries
-/// with $`H_j=0`$ never count), and whether $`H`$ ties with some $`H_j`$ (with an entry
-/// $`H_j=0`$ when $`H=0`$). The tie comes from the same sums over every entry, with no branch
-/// and no index that depends on $`H`$, in one of two forms of equal value, whichever compiles to
-/// the faster code. With `WIDE` (code with 64-bit vector comparisons: aarch64, x86-64-v3), one
-/// sum $`d=\#\{j:H<H_j\}-\#\{j:H>H_j\}`$: the nonzero $`H_j`$ are distinct, so at most one
-/// equals $`H`$, and $`d+28=2z_0+t`$ with $`t\in\{0,1\}`$ the number of entries equal to $`H`$.
-/// Without it, two counts, $`z_0`$ and $`\#\{j:H\le H_j\}`$, which exceeds $`z_0`$ by $`t`$. The
-/// direct form, an OR of the equalities $`H=H_j`$, is the same value too, but compilers turn that
-/// OR into a tree of branches on $`H`$, that is, on the secret draw (test
-/// `tie_counts_equal_scan`, and `tools/sampler_branches.py` on the compiled code).
+/// The fixed-length scan on the top 127 bits $`H`$ of a draw: $`z_0=\#\{j:H<H_j\}`$, and
+/// whether $`H`$ ties with some $`H_j`$. With the feature `constant-time` the tie comes from two
+/// counts over every entry, $`z_0`$ and $`\#\{j:H\le H_j\}`$, which exceeds $`z_0`$ exactly when
+/// some entry equals $`H`$: no branch and no index depends on $`H`$. The direct form, an OR of
+/// the equalities $`H=H_j`$, is the same value, but compilers turn that OR into a tree of
+/// branches on $`H`$, that is, on the secret draw (test `tie_counts_equal_scan`, and
+/// `tools/sampler_branches.py` on the compiled code), so it is the form without the feature.
 #[inline(always)]
-fn scan_top<const WIDE: bool>(h: u64) -> (i32, bool) {
-    let zero_tie = (h == 0) & BASE_HAS_ZERO_TOP;
-    if WIDE {
-        let mut d = 0i32;
-        for &t in BASE_HI63.iter() {
-            d += (h < t) as i32 - (h > t) as i32;
-        }
-        let s = d + BASE_NZ as i32;
-        (s >> 1, ((s & 1) != 0) | zero_tie)
-    } else {
+fn scan_top127(h: u128) -> (i32, bool) {
+    if !cfg!(feature = "constant-time") {
         let mut lt = 0i32;
-        let mut le = 0i32;
-        for &t in BASE_HI63.iter() {
+        let mut eq = false;
+        for &t in BASE_TOP127.iter() {
             lt += (h < t) as i32;
-            le += (h <= t) as i32;
+            eq |= h == t;
         }
-        (lt, (le != lt) | zero_tie)
+        return (lt, eq);
     }
+    let (mut lt, mut le) = (0i32, 0i32);
+    for &t in BASE_TOP127.iter() {
+        lt += (h < t) as i32;
+        le += (h <= t) as i32;
+    }
+    (lt, le != lt)
 }
-
-/// The nonzero $`H_j`$ decrease strictly, as the one-sum form of [`scan_top`] needs.
-const _: () = {
-    let mut j = 1;
-    while j < BASE_NZ {
-        assert!(BASE_HI63[j] < BASE_HI63[j - 1]);
-        j += 1;
-    }
-};
 
 /// `a < b` for 192-bit values given as `[high, middle, low]` limbs.
 #[inline(always)]
@@ -359,18 +351,21 @@ fn lt192(a: [u64; 3], b: [u64; 3]) -> bool {
 
 impl BaseGauss for HalfGauss31 {
     const INV_2SQRSIGMA0: f64 = BaseSampler::HalfGauss3_1.inv_2sqr_sigma0();
+    const FN_DSA: bool = false;
 
     #[inline(always)]
     fn draw<P: Prng, const WIDE: bool>(prng: &mut P) -> (i32, i32) {
-        // V = H * 2^129 + L, H = the top 63 bits (from one u64, whose low bit is the sign).
+        // V = h * 2^129 + m * 2^65 + L: the top 63 bits h from one u64, whose low bit is the
+        // sign, and the next 64 bits m from another, so that the top 127 bits of V take 16
+        // bytes on every draw.
         let w = prng.next_u64();
+        let m = prng.next_u64();
         let b = (w & 1) as i32;
         let h = w >> 1;
-        let (mut z, eq) = scan_top::<WIDE>(h);
-        if eq {
-            // Probability <= 29 * 2^-63: the low 129 bits decide (full 192-bit comparison).
-            // L = m * 2^65 + l * 2 + last.
-            let m = prng.next_u64();
+        let (mut z, tie) = scan_top127((u128::from(h) << 64) | u128::from(m));
+        if tie {
+            // Probability at most 41 * 2^-127: the low 65 bits decide (full 192-bit
+            // comparison). L = l * 2 + last.
             let l = prng.next_u64();
             let last = (prng.next_u8() & 1) as u64;
             let v = [(h << 1) | (m >> 63), (m << 1) | (l >> 63), (l << 1) | last];
@@ -406,6 +401,7 @@ const GAUSS0_COLS: [[u32; GAUSS0_ROWS]; 3] = {
 
 impl BaseGauss for Falcon18205 {
     const INV_2SQRSIGMA0: f64 = BaseSampler::Falcon1_8205.inv_2sqr_sigma0();
+    const FN_DSA: bool = true;
 
     /// fn-dsa `gaussian0` (sampler.rs:241-260).
     #[inline(always)]
@@ -503,6 +499,22 @@ fn ber_exp_shortcut<P: Prng, const ROUND: bool>(prng: &mut P, x: f64, ccs: f64) 
         let s = xs as i64;
         (s, s as f64)
     };
+    let f = estimate_from(x, xs, s, sf, ccs);
+    let w0 = prng.next_u8();
+    let (accept, reject) = first_byte_decision(f, w0);
+    if accept {
+        return true;
+    }
+    if reject {
+        return false;
+    }
+    ber_exp_from(prng, w0, x, ccs)
+}
+
+/// The estimate $`f`$ of the shortcut (module documentation, "First-byte shortcut"), from
+/// $`x\ge0`$, $`x/\ln2`$ (`xs`) and its truncation `s` (also as `f64`, `sf`).
+#[inline(always)]
+fn estimate_from(x: f64, xs: f64, s: i64, sf: f64, ccs: f64) -> f64 {
     let r = x - sf * LOG2;
     // f ~ ccs e^-r 2^(8 - s) = z / 2^56, within 6.2e-4 for 0 <= s <= 7. For s >= 8 the
     // threshold's top byte is 0 (s >= 64: the threshold is 0), and f = 0 gives m = 0. s depends
@@ -516,16 +528,52 @@ fn ber_exp_shortcut<P: Prng, const ROUND: bool>(prng: &mut P, x: f64, ccs: f64) 
     let p = (1.0 - u) + u2 * ((0.5 - u * (1.0 / 6.0)) + u2 * (1.0 / 24.0 - u * (1.0 / 120.0)));
     let scale = f64::from_bits((1023 - (s & 7) as u64) << 52);
     let estimate = (ccs * scale) * (E0 * p);
-    let f = if xs < 8.0 { estimate } else { 0.0 };
-    let w0 = prng.next_u8();
-    let (accept, reject) = first_byte_decision(f, w0);
-    if accept {
-        return true;
+    if xs < 8.0 { estimate } else { 0.0 }
+}
+
+/// The threshold $`z\approx2^{64}ccs\,e^{-x}`$ of [`ber_exp`], minus one, 0 in the far tail.
+#[inline(always)]
+fn threshold(x: f64, ccs: f64) -> u64 {
+    let s = (x * INV_LOG2) as i64;
+    let r = x - (s as f64) * LOG2;
+    let keep = (s.wrapping_sub(64) >> 63) as u64;
+    ((expm_p63(r, ccs) << 1).wrapping_sub(1) >> ((s as u32) & 63)) & keep
+}
+
+/// The Bernoulli test of the width-3.1 base: 1 with probability $`ccs\cdot e^{-x}`$, from one
+/// uniform `u64` $`w`$ compared in full with the threshold $`z`$ of [`ber_exp`] ($`w<z`$), so
+/// that it reads 8 PRNG bytes whatever the outcome, where the lazy comparison read from 1 to 8
+/// (module documentation, "Bernoulli test"). With the feature `constant-time` the threshold is
+/// computed on every trial and compared without a branch. Without it, for `shortcut` (leaves
+/// with $`1/2\le ccs\le1`$) and $`x\ge0`$, the first-byte shortcut decides from the top byte of
+/// $`w`$ where it can, with the same outcome, and computes the threshold in 2 of 256 trials.
+#[inline(always)]
+fn ber_exp_full<P: Prng, const ROUND: bool>(
+    prng: &mut P,
+    x: f64,
+    ccs: f64,
+    shortcut: bool,
+) -> bool {
+    let w = prng.next_u64();
+    if !cfg!(feature = "constant-time") && shortcut && x >= 0.0 {
+        let xs = x * INV_LOG2;
+        let (s, sf) = if ROUND {
+            let sf = xs.trunc();
+            (sf as i64, sf)
+        } else {
+            let s = xs as i64;
+            (s, s as f64)
+        };
+        let (accept, reject) =
+            first_byte_decision(estimate_from(x, xs, s, sf, ccs), (w >> 56) as u8);
+        if accept {
+            return true;
+        }
+        if reject {
+            return false;
+        }
     }
-    if reject {
-        return false;
-    }
-    ber_exp_from(prng, w0, x, ccs)
+    w < threshold(x, ccs)
 }
 
 /// The decision of the first Bernoulli byte `w` against the window
@@ -688,13 +736,13 @@ mod tests {
         assert_eq!((expm_p63(r, 1.0) << 1).wrapping_sub(1) >> 63, 1);
     }
 
-    /// The base samplers' byte consumption, as `BaseSampler::bytes_per_draw` states: 8 bytes per
-    /// draw for the PCS base (25 in the rare fallback) and 10 for Falcon's, as fn-dsa.
+    /// The base samplers' byte consumption, as `BaseSampler::bytes_per_draw` states: 16 bytes per
+    /// draw for the PCS base (25 on a tie of the top 127 bits) and 10 for Falcon's, as fn-dsa.
     #[test]
     fn base_draw_consumption() {
         let mut p = Bytes((0..=255u8).cycle().take(4096).collect(), 0);
         let _ = HalfGauss31::draw::<_, false>(&mut p);
-        assert_eq!(p.1, 8);
+        assert_eq!(p.1, 16);
         assert_eq!(p.1, BaseSampler::HalfGauss3_1.bytes_per_draw());
         let mut p = Bytes((0..=255u8).cycle().take(4096).collect(), 0);
         let _ = Falcon18205::draw::<_, false>(&mut p);
@@ -748,43 +796,54 @@ mod tests {
     #[test]
     fn base_table_prefix() {
         assert_eq!(BASE.len(), 41);
-        assert_eq!(BASE_NZ, 28);
-        const { assert!(BASE_HAS_ZERO_TOP) };
         for (j, t) in BASE.iter().enumerate() {
-            assert_eq!((t[0] >> 1) != 0, j < BASE_NZ, "entry {j}");
+            assert_eq!(
+                BASE_TOP127[j],
+                ((t[0] as u128) << 63) | (t[1] >> 1) as u128,
+                "{j}"
+            );
+        }
+        // The top 127 bits are nonzero and strictly decreasing for the first 40 entries, so at
+        // most one of them ties with any H, and zero for the last one (below 2^65), which ties
+        // with H = 0.
+        assert!(BASE_TOP127[..40].iter().all(|t| *t != 0));
+        assert_eq!(BASE_TOP127[40], 0);
+        for w in BASE_TOP127[..40].windows(2) {
+            assert!(w[1] < w[0]);
         }
         for w in BASE.windows(2) {
             assert!(!lt192(w[0], w[1]), "the table must be non-increasing");
         }
     }
 
-    /// `scan_top` (two counts) gives the count and the tie of the direct scan (an OR of
-    /// equalities), for top bits at, next to and between all entries, at both ends of their
-    /// range, and at random values of every magnitude.
+    /// `scan_top127` gives the count and the tie of the direct scan (an OR of equalities), for
+    /// top bits at, next to and between all entries, at both ends of their range, and at random
+    /// values of every magnitude.
     #[test]
     fn tie_counts_equal_scan() {
-        let mut hs: Vec<u64> = vec![0, 1, 2, (1 << 63) - 1, (1 << 63) - 2, 1 << 62];
-        for &t in BASE_HI63.iter() {
-            hs.extend([t, t - 1, t + 1, t / 2, (t + t / 3).min((1 << 63) - 1)]);
+        let max = (1u128 << 127) - 1;
+        let mut hs: Vec<u128> = vec![0, 1, 2, max, max - 1, 1 << 126];
+        for &t in BASE_TOP127.iter() {
+            hs.extend([t, t.saturating_sub(1), t + 1, t / 2, (t + t / 3).min(max)]);
         }
-        for w in BASE_HI63.windows(2) {
+        for w in BASE_TOP127.windows(2) {
             hs.push(w[1] + (w[0] - w[1]) / 2);
         }
         let mut rng = Shake256Prng::new(b"tie-lookup");
         for _ in 0..100_000 {
-            let e = rng.next_u8() % 63;
-            hs.push((rng.next_u64() >> 1) >> e);
+            let e = rng.next_u8() % 127;
+            let h = ((u128::from(rng.next_u64()) << 64) | u128::from(rng.next_u64())) >> 1;
+            hs.push(h >> e);
         }
         for &h in &hs {
-            assert!(h < 1 << 63);
+            assert!(h <= max);
             let mut z = 0i32;
-            let mut eq = (h == 0) & BASE_HAS_ZERO_TOP;
-            for &t in BASE_HI63.iter() {
+            let mut eq = false;
+            for &t in BASE_TOP127.iter() {
                 z += (h < t) as i32;
                 eq |= h == t;
             }
-            assert_eq!(scan_top::<true>(h), (z, eq), "h {h:#x}");
-            assert_eq!(scan_top::<false>(h), (z, eq), "h {h:#x}");
+            assert_eq!(scan_top127(h), (z, eq), "h {h:#x}");
         }
     }
 
@@ -823,23 +882,24 @@ mod tests {
         }
     }
 
-    /// The width-3.1 draw at the extremes: V = 0 gives the largest z0 (41) through the
-    /// fallback (H = 0 ties with the entries whose top bits are 0); V = max gives 0 directly.
+    /// The width-3.1 draw at the extremes: V = 0 gives the largest z0 (41) through the 192-bit
+    /// comparison (its top bits tie with the last entry's, which are 0), and V = max gives 0 in
+    /// 16 bytes.
     #[test]
     fn half_gauss_extremes() {
         for wide in [false, true] {
             let mut p = Bytes(draw_bytes(0, 1, 0, 0, 0), 0);
             assert_eq!(draw31(&mut p, wide), (41, 1));
             assert_eq!(p.1, 25);
-            let mut p = Bytes(draw_bytes(u64::MAX >> 1, 0, 0, 0, 0), 0);
+            let mut p = Bytes(draw_bytes(u64::MAX >> 1, 0, u64::MAX, 0, 0), 0);
             assert_eq!(draw31(&mut p, wide), (0, 0));
-            assert_eq!(p.1, 8);
+            assert_eq!(p.1, 16);
         }
     }
 
-    /// The lazy draw equals the full 192-bit comparison, in particular on the fallback path: H
-    /// equal to the top bits of every entry, with low bits just below, at and above the entry's;
-    /// and H = 0 against the small entries. Both forms of the scan.
+    /// The draw equals the full 192-bit comparison, in particular on the path of a tie: the top
+    /// bits of every entry, with low bits just below, at and above the entry's, which tie at 127
+    /// bits unless the difference reaches them. Both forms of the scan.
     #[test]
     fn half_gauss_lazy_equals_full() {
         for wide in [false, true] {
@@ -886,7 +946,12 @@ mod tests {
                 assert_eq!(v, limbs((h << 1) | bit, l128));
                 let mut p = Bytes(draw_bytes(h, 1, m, l, last), 0);
                 assert_eq!(draw31(&mut p, wide), (z_full(v), 1));
-                assert_eq!(p.1, 25);
+                let top = (u128::from(h) << 64) | u128::from(m);
+                let tie = BASE_TOP127.contains(&top);
+                assert_eq!(p.1, if tie { 25 } else { 16 });
+                if delta == 0 {
+                    assert!(tie, "an entry ties with itself");
+                }
             }
         }
         for _ in 0..100_000 {
@@ -1028,13 +1093,6 @@ mod tests {
     }
 
     /// The exact threshold `z` of `ber_exp` (for building byte strings that reach deep bytes).
-    fn threshold(x: f64, ccs: f64) -> u64 {
-        let s = (x * INV_LOG2) as i64;
-        let r = x - (s as f64) * LOG2;
-        let keep = (s.wrapping_sub(64) >> 63) as u64;
-        ((expm_p63(r, ccs) << 1).wrapping_sub(1) >> ((s as u32) & 63)) & keep
-    }
-
     /// The decision of `first_byte_decision` is the window's: `w < m` accepts and `w > m + 1`
     /// rejects, for `m = clamp(floor(f - 1/32), 0, 254)` computed as fn-dsa-style integer code
     /// would (the form that it replaces), for every byte and for `f` at, just below and just
@@ -1266,9 +1324,10 @@ mod tests {
         assert!(cases > 2_000_000, "{cases}");
     }
 
-    /// A leaf sampler with the shortcut reads the same bytes and returns the same integers as
-    /// one with the exact step, over long streams at both bases (the known-answer tests check
-    /// the same through SampPre).
+    /// A leaf sampler reads the same bytes and returns the same integers as one with the exact
+    /// step (the full comparison of a `u64` at the PCS base, fn-dsa's lazy comparison at
+    /// Falcon's), over long streams at both bases, with or without the shortcut that the
+    /// feature `constant-time` selects (the known-answer tests check the same through SampPre).
     #[test]
     fn sampler_with_shortcut_equals_exact() {
         struct Exact<'a>(&'a mut Shake256Prng, Params);
@@ -1308,12 +1367,66 @@ mod tests {
                     let t = z as f64 - r;
                     let mut x = (t * t) * dss;
                     x -= ((z0 * z0) as f64) * inv;
-                    if ber_exp(e.0, x, ccs) {
+                    // The PCS base compares a whole u64 (ber_exp_full), Falcon's lazily.
+                    let accept = match e.1.base {
+                        BaseSampler::HalfGauss3_1 => e.0.next_u64() < threshold(x, ccs),
+                        BaseSampler::Falcon1_8205 => ber_exp(e.0, x, ccs),
+                    };
+                    if accept {
                         return s as i32 + z;
                     }
                 }
             }
             assert_eq!(a.next_u64(), b.next_u64(), "stream positions");
         }
+    }
+
+    /// `ber_exp_full` reads one `u64` and accepts exactly when it is below the threshold, with
+    /// and without the shortcut and in both rounding forms, on the inputs of
+    /// `ber_exp_shortcut_equals_ber_exp` and on uniform values at, next to and around every
+    /// first byte of the threshold.
+    #[test]
+    fn ber_exp_full_equals_full_comparison() {
+        let mut rng = Shake256Prng::new(b"ber-full");
+        let mut xs: Vec<f64> = vec![0.0, -0.0, 5e-324, f64::INFINITY, -1.0, f64::NAN, 1e300];
+        for k in 0..=70u32 {
+            let base = k as f64 * LOG2;
+            xs.extend([base, base.next_down(), base.next_up()]);
+        }
+        for _ in 0..20_000 {
+            let u = (rng.next_u64() >> 11) as f64 / (1u64 << 53) as f64;
+            xs.extend([u * 12.0, u * 100.0, u * 1e-6]);
+        }
+        let ccss = [
+            0.5,
+            0.5f64.next_up(),
+            1.0,
+            1.0f64.next_down(),
+            0.7152373,
+            0.3,
+            1.5,
+        ];
+        let mut cases = 0u64;
+        for &x in &xs {
+            for &ccs in &ccss {
+                let z = threshold(x, ccs);
+                let mut ws = vec![z, z.wrapping_sub(1), z.wrapping_add(1), 0, u64::MAX];
+                for top in [(z >> 56) as u8, ((z >> 56) as u8).wrapping_add(1)] {
+                    ws.push((u64::from(top) << 56) | (rng.next_u64() >> 8));
+                }
+                ws.push(rng.next_u64());
+                for &w in &ws {
+                    let shortcut = (0.5..=1.0).contains(&ccs);
+                    let mut a = Bytes(w.to_le_bytes().to_vec(), 0);
+                    let mut b = Bytes(w.to_le_bytes().to_vec(), 0);
+                    let ra = ber_exp_full::<_, false>(&mut a, x, ccs, shortcut);
+                    let rb = ber_exp_full::<_, true>(&mut b, x, ccs, shortcut);
+                    assert_eq!((ra, a.1), (w < z, 8), "x {x:e} ccs {ccs} w {w:#x}");
+                    assert_eq!((rb, b.1), (w < z, 8), "x {x:e} ccs {ccs} w {w:#x}");
+                    cases += 1;
+                }
+            }
+        }
+        assert!(cases > 1_000_000, "{cases}");
     }
 }

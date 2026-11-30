@@ -1,16 +1,18 @@
-//! The wiping of secrets that happens by itself.
+//! The wiping of secrets that happens by itself (the feature `zeroize`).
 //!
 //! The drops of the secret types and the scratch buffers of an operation wipe through these
-//! helpers, so that the crate has one place that decides it. They always wipe.
+//! helpers, which do nothing without the feature. Explicit calls of [`Zeroize::zeroize`] and the
+//! [`zeroize::Zeroizing`] values that the API returns wipe either way.
 
 use core::ops::{Deref, DerefMut};
 
 use zeroize::{DefaultIsZeroes, Zeroize};
 
-/// Whether secrets are wiped by themselves: on drop and after an operation. Always.
-pub(crate) const ENABLED: bool = true;
+/// Whether secrets are wiped by themselves: on drop and after an operation (the feature
+/// `zeroize`).
+pub(crate) const ENABLED: bool = cfg!(feature = "zeroize");
 
-/// Wipes `s` (one volatile pass).
+/// Wipes `s` (one volatile pass), with the feature.
 #[inline]
 pub(crate) fn slice<Z: DefaultIsZeroes>(s: &mut [Z]) {
     if ENABLED {
@@ -18,7 +20,8 @@ pub(crate) fn slice<Z: DefaultIsZeroes>(s: &mut [Z]) {
     }
 }
 
-/// Wipes the elements and the spare capacity of `v` and empties it ([`crate::poly::wipe_vec`]).
+/// Wipes the elements and the spare capacity of `v` and empties it ([`crate::poly::wipe_vec`]),
+/// with the feature.
 #[inline]
 pub(crate) fn vec<Z: DefaultIsZeroes>(v: &mut Vec<Z>) {
     if ENABLED {
@@ -26,8 +29,8 @@ pub(crate) fn vec<Z: DefaultIsZeroes>(v: &mut Vec<Z>) {
     }
 }
 
-/// A value wiped on drop by its own `Zeroize`: [`zeroize::Zeroizing`] for the temporaries of an
-/// operation.
+/// A value wiped on drop by its own `Zeroize`, with the feature: [`zeroize::Zeroizing`] for the
+/// temporaries of an operation.
 pub(crate) struct Secret<T: Zeroize>(T);
 
 impl<T: Zeroize> Secret<T> {

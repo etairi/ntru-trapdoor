@@ -44,11 +44,11 @@ use crate::{Error, tables};
 #[non_exhaustive]
 pub enum BaseSampler {
     /// Width $`\sigma_0=3.1`$ ($`\Pr[K=i]\propto e^{-50i^2/961}`$): the 41 rows of the reverse
-    /// CDT, each rounded at 192 bits ([`tables::BASE_3_1_192`]), drawn lazily: 8 PRNG bytes per
-    /// draw (one `u64` holding the sign bit and the top 63 bits of the 192-bit uniform value),
-    /// and 25 in the rare case, of probability at most $`29\cdot2^{-63}=2^{-58.1}`$, where the
-    /// top bits tie with a table entry. The distribution is exactly that of the table. Covers
-    /// the PCS leaves, $`[2.21724, 3.03517]`$.
+    /// CDT, each rounded at 192 bits ([`tables::BASE_3_1_192`]): 16 PRNG bytes per draw (two
+    /// `u64`, the sign bit and the top 127 bits of the 192-bit uniform value), and 25 in the
+    /// case, of probability at most $`41\cdot2^{-127}`$, where those bits tie with a table
+    /// entry, with a Bernoulli test that reads 8 bytes per trial. The distribution is exactly
+    /// that of the table. Covers the PCS leaves, $`[2.21724, 3.03517]`$.
     HalfGauss3_1,
     /// Width $`\sigma_0=1.8205`$: fn-dsa's 79-bit `GAUSS0` ([`tables::GAUSS0_1_8205_79`],
     /// 18 rows), consumed exactly as fn-dsa does (10 PRNG bytes per draw), for bit-exact parity
@@ -76,12 +76,22 @@ impl BaseSampler {
         }
     }
 
-    /// PRNG bytes consumed per base draw (the sign bit included), in the typical case: 8 for
-    /// the width-3.1 base (25 with probability at most $`2^{-58.1}`$), 10 for fn-dsa's.
+    /// PRNG bytes consumed per base draw (the sign bit included), in the typical case: 16 for
+    /// the width-3.1 base (25 with probability at most $`41\cdot2^{-127}`$), 10 for fn-dsa's.
     pub const fn bytes_per_draw(self) -> usize {
         match self {
-            BaseSampler::HalfGauss3_1 => 8,
+            BaseSampler::HalfGauss3_1 => 16,
             BaseSampler::Falcon1_8205 => 10,
+        }
+    }
+
+    /// PRNG bytes consumed per Bernoulli test, in the typical case: 8 for the width-3.1 base,
+    /// whose test compares a whole `u64`, and 1 for fn-dsa's lazy comparison (2 to 8 in 1 of
+    /// 256 trials).
+    pub const fn bernoulli_bytes(self) -> usize {
+        match self {
+            BaseSampler::HalfGauss3_1 => 8,
+            BaseSampler::Falcon1_8205 => 1,
         }
     }
 }

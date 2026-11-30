@@ -1014,7 +1014,7 @@ fn shake256_many(msgs: &[&[u8]], blocks: usize) -> (Vec<[u64; 25]>, Vec<Vec<u8>>
 /// [`shake256`] of several inputs of the same length at once, `N` bytes of output each
 /// (`N <= 136`) into `out`, one entry per input, with the multi-state kernels. The outputs go
 /// straight into the caller's buffer, which keeps them until it wipes them, and the states and
-/// the squeezed blocks are wiped. Panics if the counts differ.
+/// the squeezed blocks are wiped (the feature `zeroize`). Panics if the counts differ.
 pub(crate) fn shake256_parallel<const N: usize>(msgs: &[&[u8]], out: &mut [[u8; N]]) {
     const { assert!(N <= RATE) };
     assert_eq!(
@@ -1037,7 +1037,8 @@ pub(crate) fn shake256_parallel<const N: usize>(msgs: &[&[u8]], out: &mut [[u8; 
 /// The streams SHAKE256(`seeds[i]`) (seeds of the same length), with their first `blocks`
 /// blocks squeezed together by the multi-state kernels: each PRNG returns the bytes of
 /// `Shake256Prng::new(seeds[i])`, the first ones from the blocks squeezed ahead. The states are
-/// copied into the PRNGs, which wipe them on drop, and their vector is wiped.
+/// copied into the PRNGs, which wipe them on drop, and their vector is wiped (the feature
+/// `zeroize`).
 pub(crate) fn squeeze_streams(seeds: &[&[u8]], blocks: usize) -> Vec<Shake256Prng> {
     let (mut states, pre) = shake256_many(seeds, blocks);
     let prngs = states

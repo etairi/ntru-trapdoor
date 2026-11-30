@@ -7,6 +7,7 @@ use core::fmt;
 use std::sync::OnceLock;
 
 use zeroize::Zeroize;
+#[cfg(feature = "zeroize")]
 use zeroize::ZeroizeOnDrop;
 
 use crate::poly::wipe_vec;
@@ -79,7 +80,8 @@ impl fmt::Debug for PublicKey {
 }
 
 /// The NTRU trapdoor $`(f,g,F,G)`$ with $`fG-gF=q`$ in $`\mathbb Z[x]/(x^d+1)`$; the lattice
-/// basis is $`B=\begin{pmatrix}g&-f\\G&-F\end{pmatrix}`$ (Falcon's convention). Wiped on drop.
+/// basis is $`B=\begin{pmatrix}g&-f\\G&-F\end{pmatrix}`$ (Falcon's convention). Wiped on drop
+/// (the feature `zeroize`).
 #[derive(Clone)]
 pub struct SecretKey {
     pub(crate) params: Params,
@@ -113,6 +115,7 @@ impl Drop for SecretKey {
     }
 }
 
+#[cfg(feature = "zeroize")]
 impl ZeroizeOnDrop for SecretKey {}
 
 impl SecretKey {

@@ -1,6 +1,6 @@
 [package]
 name = "ntru-trapdoor"
-version = "0.1.4"
+version = "0.2.0"
 edition = "2024"
 # The MSRV of the PCS, Jali and the OpenVTC workspace, the intended consumers.
 rust-version = "1.95"
@@ -37,9 +37,27 @@ num-traits = "0.2.19"
 # Optional, for the `parallel` feature only (off by default): `samp_pre_batch` runs its calls on
 # rayon's thread pool, with the same outputs as without the feature.
 rayon = { version = "1.3", optional = true }
+# Arm's data-independent timing (DIT) around SampPre, the expansion and the checks of a secret
+# key, with the feature `constant-time`: a guard that sets it where the processor has it and
+# restores it after.
+side-channel-toolkit = { version = "0.1", optional = true, default-features = false, features = ["std"] }
 
 [features]
-default = []
+default = ["zeroize"]
+# Off by default, since it costs time: turn it on wherever someone who must not learn the key
+# may time SampPre or the handling of a secret key (README). The measures against timing side
+# channels that cost time: the base draw's test for a tie from the same fixed-length sums as its
+# count, the constant-time comparison of preimages, the full-table scan of the sampler of f and
+# g, the CRT's mask hidden from the compiler, and Arm's DIT around SampPre, the expansion and
+# the checks of a secret key. Without it these are faster and run in variable time, with the
+# same outputs. The measures that cost nothing stay: the floor and rounding of SampPre without
+# library calls, its Bernoulli estimate without a branch, and the reductions modulo q without a
+# division (docs/security.md, "Side channels").
+constant-time = ["dep:side-channel-toolkit"]
+# The wiping of secrets that happens by itself: on drop (secret keys, expanded keys, PRNG states,
+# preimages) and of the scratch buffers of an operation. Explicit calls of `Zeroize::zeroize` and
+# the `Zeroizing` buffers that the API returns wipe either way.
+zeroize = []
 parallel = ["dep:rayon"]
 # SIMD kernels chosen at run time on processors that have the instructions, with the same
 # outputs as the portable code. x86-64: SampPre through a copy compiled for x86-64-v3 with AVX2

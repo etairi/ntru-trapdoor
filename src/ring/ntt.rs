@@ -434,8 +434,16 @@ impl ModQ {
         let t = mp_mmul(d, P1_INV_MOD_P2_MONT, p2, P2.p0i);
         let c = u1 as u64 + (p1 as u64) * (t as u64);
         let r = self.reduce(c) as u64;
-        // If c' > P/2 the integer is c' - P: subtract P mod q.
+        // If c' > P/2 the integer is c' - P: subtract P mod q. With the feature `constant-time`
+        // the mask is opaque to the compiler: rustc 1.100.0 compiles `p_mod_q & neg` on x86-64
+        // to a branch around the load of `p_mod_q`, on the sign of every coefficient of a
+        // product (found by Memcheck in `is_invertible`).
         let neg = ((P12 >> 1).wrapping_sub(c) as i64 >> 63) as u64;
+        let neg = if cfg!(feature = "constant-time") {
+            core::hint::black_box(neg)
+        } else {
+            neg
+        };
         let r = r + self.q - (self.p_mod_q & neg);
         let r2 = r.wrapping_sub(self.q);
         let keep = ((r2 as i64) >> 63) as u64;

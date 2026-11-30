@@ -47,6 +47,7 @@
 //! [`ExpandedKey::params`], [`ExpandedKey::leaf_sigma_range`].
 
 use zeroize::Zeroize;
+#[cfg(feature = "zeroize")]
 use zeroize::ZeroizeOnDrop;
 
 use crate::fft::{
@@ -65,7 +66,8 @@ const KEY_ID_LABEL: &[u8] = b"ntru-trapdoor/v1/key-id";
 const LEAF_MARGIN: f64 = 1.0 + 1.0 / (1u64 << 40) as f64;
 
 /// A secret key expanded for sampling: FFT basis, ffLDL tree, and a key identifier for the
-/// hedged seed derivation. Read-only after construction (`Send + Sync`). Wiped on drop.
+/// hedged seed derivation. Read-only after construction (`Send + Sync`). Wiped on drop (the
+/// feature `zeroize`).
 pub struct ExpandedKey {
     pub(crate) params: Params,
     /// `[b00 | b01 | b10 | b11]` = FFT of `[g, -f, G, -F]`, `4n` values.
@@ -103,6 +105,7 @@ impl Drop for ExpandedKey {
     }
 }
 
+#[cfg(feature = "zeroize")]
 impl ZeroizeOnDrop for ExpandedKey {}
 
 /// Number of `f64` values of the tree of a node at `logn`: $`(\mathrm{logn}+1)2^{\mathrm{logn}}`$.
@@ -117,6 +120,7 @@ impl ExpandedKey {
     /// [`SecretKey::from_bytes`] were validated already. Errors: [`Error::InvalidKey`],
     /// [`Error::LeafOutOfRange`].
     pub fn new(sk: &SecretKey) -> Result<ExpandedKey, Error> {
+        let _dit = crate::dit::dit();
         if !sk.validated {
             sk.validate()?;
         }
@@ -188,15 +192,22 @@ impl ExpandedKey {
             // Leaf check.
             let sigma_min = params.sigma_min;
             let dss_min = params.base.inv_2sqr_sigma0() * LEAF_MARGIN;
+            // Every leaf positive and finite, tested leaf by leaf, and the extremes taken over the
+            // bit patterns, which are ordered as the values for positive finite numbers, by
+            // masks: `f64::min` and `f64::max` compiled to branches on the leaves (found by
+            // Memcheck). The same keys pass, with the same extremes: a NaN fails the first test.
             let mut ok = true;
-            let (mut vmin, mut vmax) = (f64::INFINITY, 0.0f64);
+            let (mut lo, mut hi) = (f64::INFINITY.to_bits(), 0u64);
             for_each_leaf(logn, &tree, &mut |v| {
                 ok &= v * sigma_min <= 1.0;
                 ok &= (v * v) * 0.5 >= dss_min;
-                vmin = vmin.min(v);
-                vmax = vmax.max(v);
+                ok &= (v > 0.0) & v.is_finite();
+                let bits = v.to_bits();
+                lo = select_u64(bits < lo, bits, lo);
+                hi = select_u64(bits > hi, bits, hi);
             });
-            if !ok || !(vmin > 0.0 && vmax.is_finite()) {
+            let (vmin, vmax) = (f64::from_bits(lo), f64::from_bits(hi));
+            if !ok {
                 crate::wipe::slice(&mut tree);
                 crate::wipe::slice(&mut basis);
                 return Err(Error::LeafOutOfRange);
@@ -317,6 +328,17 @@ fn build_tree(
         inv_sigma,
     );
     build_tree(logn - 1, left_00, left_01, left_11, left, tmp, inv_sigma);
+}
+
+/// `if c { a } else { b }` by a mask, which the feature `constant-time` hides from the compiler.
+fn select_u64(c: bool, a: u64, b: u64) -> u64 {
+    let m = 0u64.wrapping_sub(u64::from(c));
+    let m = if cfg!(feature = "constant-time") {
+        core::hint::black_box(m)
+    } else {
+        m
+    };
+    b ^ ((a ^ b) & m)
 }
 
 /// Visits the leaf values in sampling order (right leaf before left leaf at each `logn = 1`

@@ -185,6 +185,7 @@ pub(crate) fn public_key(sk: &SecretKey) -> Result<PublicKey, Error> {
 
 /// [`SecretKey::validate`].
 pub(crate) fn validate(sk: &SecretKey) -> Result<(), Error> {
+    let _dit = crate::dit::dit();
     let p = &sk.params;
     let n = p.n();
     if sk.f.len() != n || sk.g.len() != n || sk.big_f.len() != n || sk.big_g.len() != n {

@@ -7,14 +7,15 @@ and fresh: draw them from the operating system's CSPRNG. A fixed seed makes a ke
 public.
 
 `samp_pre` derives its coins from the key, the target and the seed, under the label
-`ntru-trapdoor/v1/samp-pre`. A repeated seed with another target therefore still gives
+`ntru-trapdoor/v2/samp-pre` (`v1` up to 0.1.4). A repeated seed with another target therefore still gives
 independent randomness, and a repeated (key, target, seed) gives the same preimage.
 
 **Never run the sampler twice on the same key, target and seed under different floating-point
 arithmetic**, for example two versions of this crate, or two platforms. The same coins under
 slightly different rounding can return two different lattice points whose difference reveals the
-secret key (LTYZ25, EUROCRYPT 2025). [`tests/kat.rs`](../tests/kat.rs) pins SampPre's outputs;
-any change that alters them must also move the label to `v2`.
+secret key (LTYZ25, EUROCRYPT 2025). [`tests/kat.rs`](../tests/kat.rs) pins SampPre's outputs,
+and any change that alters them must also move the label to the next version. Version 0.2.0 did,
+to `v2`: its sampler reads a fixed number of bytes per trial (the section "Side channels").
 
 ## Key distribution: no unusually dense sublattice
 
@@ -78,19 +79,40 @@ events. Only the volume bound above is proved.
 
 ## Side channels
 
-The library is **not constant time**. SampPre keeps fn-dsa's isochronous structure where it is
-cheap: fixed-length table scans, and a Bernoulli test scaled by `σ_min / σ'`, whose acceptance
-rate does not depend on `σ'` or on the centre (0.634 at the PCS set's base width, 0.585 at
-fn-dsa's). The following run in variable time:
-- native `f64` arithmetic, on some CPUs, for example on subnormal operands, which the sampler's
-  values are not shown to avoid.
-- the rejection loops, and the base draw's rare fallback (probability 2^-58.1 per draw).
-- key generation: the binary-search CDT, the candidate loop, the big-integer NTRUSolve, and the
-  checks of a candidate and the ffLDL tree, which divide and take square roots in `f64` (as does
-  `ExpandedKey::new`).
-- the Bernoulli test's exact path, which runs in 2 of 256 trials whatever the inputs. Jointly
-  with the trial's outcome that event depends on the inputs, as the second byte of the lazy
-  comparison already does.
+**SampPre at `Params::PCS` runs in constant time** with the feature `constant-time` (off by
+default), as far as native `f64` arithmetic does, since 0.2.0. Its sampler keeps fn-dsa's
+isochronous structure, fixed-length table scans and a Bernoulli test scaled by `σ_min / σ'`,
+whose acceptance rate does not depend on `σ'` or on the centre (0.634 at the PCS set's base
+width, 0.585 at fn-dsa's), so that the number of trials depends on neither. Version 2 of the
+sampler (0.2.0, the seed label `v2`) also reads a fixed number of PRNG bytes per trial, 16 for
+the base draw and 8 for the Bernoulli test, and runs the same operations on every trial: a scan
+of the top 127 bits of the base draw against every entry, and the threshold computed and
+compared in full. Version 1 read the draw's low bits on a tie of its top 63 bits (probability
+2^-58.1 per draw), compared the Bernoulli bytes lazily, and computed the threshold only when the
+first byte did not decide (2 of 256 trials). How many bytes and which path a trial took
+depended on the draw and the threshold, and so, jointly with the trial's outcome, on the
+centre and the width, which depend on the key. Version 2 costs about twice the time of the leaf
+sampler, half of it in SHAKE256 output, and makes SampPre at the PCS set about 1.9 times slower
+on an Apple M4 (265 µs against 139 µs, criterion medians of three interleaved rounds at load 3
+to 5). The following remain:
+- native `f64` arithmetic, which is variable time on some processors, for example on subnormal
+  operands, which the sampler's values are not shown to avoid. The claim holds where `f64`
+  operations are instructions of the processor, on x86-64 (SSE2) and aarch64, which CI tests.
+  On a target that emulates `f64` in software, or computes it on the x87 unit (32-bit x86
+  without SSE2), the operations take a time that depends on their values, and the outputs may
+  differ from the known answers.
+- the rejection loop over attempts, whose count depends on the norm of an attempt, which does
+  not depend on the key.
+- a tie of the top 127 bits of a base draw, of probability at most 41 · 2^-127 per draw, which
+  reads 9 more bytes.
+- at `Params::FALCON_1024`, fn-dsa's Bernoulli test, lazy comparison and shortcut included, which
+  the bit-exact parity with fn-dsa requires.
+- key generation: the candidate loop, the big-integer NTRUSolve, and the checks of a candidate
+  and the ffLDL tree, which divide and take square roots in `f64` (as does `ExpandedKey::new`),
+  and without the feature `constant-time` the bisection of the table of the sampler of `f` and
+  `g` ("Open work" below).
+- without the feature `constant-time`, the shortcut of the Bernoulli test and the direct form of
+  the base draw's tie test, with the same outputs.
 
 Source code without a branch can still compile to one. Releases up to 0.1.2 test for a tie of
 the width-3.1 base draw with an OR of 28 equalities, which rustc 1.100.0 compiles to a tree of
@@ -131,15 +153,78 @@ with the PRNG. How many blocks it squeezes depends only on the parameter set.
 
 The ring arithmetic uses masks, and `RqPoly::from_i64`, `from_i32` and `from_i16` reduce
 modulo `q` by a Barrett reduction with masks, not by a division, whose time depends on its
-operands on many processors. `inverse` reveals only whether an element is a unit.
+operands on many processors. `inverse` reveals only whether an element is a unit. With the
+feature `constant-time`, the mask of the CRT for a negative value is opaque to the compiler,
+which compiled it on x86-64 to a branch on the sign of each coefficient of the norm that
+`is_invertible` takes of `f` when a key is decoded (rustc 1.100.0, found by Memcheck). The
+mask is in `crt` itself, so every product that inlines it has it too. On an Apple M4 it added no
+measurable time to products, `is_invertible` or SampPre, and 1 % to 4 % to Verify, and there it
+compiles to `csetm` and an `and`, with no branch, as do the masks of `ExpandedKey::new`
+(rustc 1.100.1, the assembly of `mul_prepared_mod_q` and of the check of the leaves).
 `PreparedRqPoly::mul_ternary` also reveals whether its operand is ternary, because it takes a
 faster path then.
+
+### The feature `constant-time`
+
+The feature, off by default, selects the measures against timing side channels that cost time,
+all with the same outputs as the faster code they replace:
+- the base draw's test for a tie from two counts over every entry (above), where the direct
+  form is an OR of equalities that compilers turn into branches. In version 1 the same measure
+  made SampPre at `Params::PCS` 7 to 8 % slower on a Google Axion (Neoverse V2), 4 % slower on an
+  Intel Xeon 8581C with `simd` and no slower without it [measured for 0.1.3].
+- the Bernoulli test of the width-3.1 base with its threshold computed on every trial, where
+  the shortcut decides from the top byte of the uniform value in 254 of 256 trials and computes
+  it in the other 2, with the same decisions and the same bytes read.
+- the comparison of two `Preimage`s without an early exit.
+- Arm's data-independent timing (DIT) around SampPre (each call of `samp_pre` and of
+  `samp_pre_attempt`, and each group of `samp_pre_batch` on the thread that runs it),
+  `ExpandedKey::new`, and the decoding and checks of a secret key, through side-channel-toolkit's
+  guard. The architecture promises that the time of the arithmetic, the conditional selects and
+  the loads and stores does not depend on their data only while DIT is set, and on Apple's M3 DIT
+  also turned off the data memory-dependent prefetcher in the measurements of the GoFetch
+  authors (USENIX Security 2024). On an Apple M4 it made SampPre 1 % to 2 % slower and
+  `ExpandedKey::new` 5 % slower, and with every measure of the feature SampPre at `Params::PCS`
+  took 2 % less time than without it [measured, criterion medians of three interleaved rounds,
+  load 4 to 6].
+- in key generation, a scan of every entry of the table of the sampler of `f` and `g` (the 240
+  of 348 entries whose top 63 bits are nonzero at `Params::PCS`, the rest can only tie), with the
+  tie counted from the same comparisons and the sign applied by a mask, in place of a bisection
+  and a branch on the sign. On an Apple M4 it makes the draw of 2048 coefficients take 92 to
+  99 µs against 40 µs, and `trapgen` at `Params::PCS` 7.1 to 7.3 ms against 6.3 ms [measured,
+  load 7 to 8, criterion, two interleaved runs].
+
+Without the feature these run faster and in variable time. The measures that cost nothing stay:
+the floors and roundings without library calls, the masked estimate of the Bernoulli test and
+the reductions without a division.
+
+### Open work: key generation in constant time
+
+Key generation is not constant time, and no release claims otherwise. NTRUSolve computes with
+`num-bigint`, whose time depends on the values and which cannot wipe its buffers, the loop over
+candidates for `f` and `g` restarts on conditions of the secret polynomials, and the checks of a
+candidate and of the ffLDL tree divide and take square roots in `f64`. A trace of the timing of
+one key generation could reveal the trapdoor, which SampPre's leaks, if any, could only do over
+many calls. Until the planned replacement, a port of fn-dsa-kgen's constant-time NTRUSolve
+(fixed-size integers in RNS, no big integers), generate keys offline, on a machine whose timing
+an attacker cannot observe.
+
+The expansion of a key (`ExpandedKey::new`) is not constant time either: it divides and takes
+square roots in `f64` to build the ffLDL tree, once per key, and division and square root are
+not data-independent on every processor (Arm's DIT does not cover them). Its other operations
+take no branch on the key under Memcheck on x86-64, but for the verdict of its check of the
+leaves, which took its extremes by branches up to 0.1.4. A version without
+them, by Newton's iterations of products, would change the tree in its last bits, hence the
+preimages and the bit-exact parity with fn-dsa. Expand keys where they are generated or loaded
+once, so that an attacker sees at most one trace per key.
 
 ## Wiping
 
 Secret keys, expanded keys, PRNG states, preimages and the scratch buffers that hold the trapdoor
 are wiped on drop, and so are the Keccak states and seeds of `samp_pre_batch` and the
-polynomials that `SecretKey::from_parts` refuses. NTRUSolve's intermediates are not wiped: `num-bigint` cannot wipe its buffers, and the crate's
+polynomials that `SecretKey::from_parts` refuses, with the feature `zeroize` (on by default).
+Explicit calls of `Zeroize::zeroize` and the `Zeroizing` buffer of `SecretKey::to_bytes` wipe
+with or without it. NTRUSolve's intermediates are not wiped: `num-bigint` cannot wipe its
+buffers, and the crate's
 own limb buffers (`keygen::flat::Flat`) and the `f64` buffers of its Babai reduction are left as
 well, since wiping them would cost about 5 % of key generation and still leave the big integers.
 Copies on the stack, which no type owns, are not wiped either.
