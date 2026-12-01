@@ -62,6 +62,9 @@ jobs:
         os: [ubuntu-latest, ubuntu-24.04-arm]
         features: [ctgrind, 'ctgrind,simd']
     runs-on: ${{ matrix.os }}
+    env:
+      # line tables, so that a report names its source line
+      CARGO_PROFILE_RELEASE_DEBUG: line-tables-only
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v7
