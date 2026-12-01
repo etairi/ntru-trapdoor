@@ -320,7 +320,9 @@ fn reduce(
         }
         fft::ifft(logm, &mut fa);
         for ((kl, kh), &x) in k.iter_mut().zip(kh.iter_mut()).zip(fa.iter()) {
-            let inr = ((x.abs() < K_MAX) as u32).wrapping_neg();
+            // opaque to the compiler, which turned the masks below into a branch on the
+            // comparison on AArch64 (Memcheck in CI)
+            let inr = core::hint::black_box(((x.abs() < K_MAX) as u32).wrapping_neg());
             ok &= inr;
             // round(x) = hi 2^31 + round(x - hi 2^31) with hi = round(x / 2^31), both below
             // 2^51, and the difference is exact. Out of range (or NaN), the parts are masked to 0.
