@@ -281,14 +281,16 @@ in range, whether coefficients are in range and whether a factor is ternary, whi
 `mul_ternary` reveals as documented, and the preimages that SampPre returns and the public keys),
 so that the check passes only with no report
 at all. It passes, with and without
-`simd`, on an AMD EPYC (x86-64, rustc 1.100.0, 2026-11-30), and CI runs it on x86-64 and
-AArch64 Linux. The first runs found branches where the source has none, fixed with the same
+`simd`, on an AMD EPYC (x86-64, rustc 1.100.0, 2026-11-30) and in CI on x86-64 and AArch64
+Linux (2026-12-01). The first runs found branches where the source has none, fixed with the same
 outputs:
 - in the new NTRUSolve, before any release: fn-dsa-kgen's signed normalization of CRT values
   (`zint_norm_zero`), which the compiler left by a branch once the comparison was decided and
   whose conditional subtraction it chose by a branch, and the clamps of exponents, compiled to
   branches. The values are now opaque to the compiler, and the quotient is rounded from its
-  bits rather than by a conversion instruction.
+  bits rather than by a conversion instruction. On AArch64 only (CI, the generic target of a
+  Linux build), the masks of the range check in its reduction became a branch on the
+  comparison, and that mask is opaque to the compiler as well.
 - in 0.2.0: the rounding of SampPre's lattice point to integers, whose saturating conversions
   compiled to comparisons and branches on the point, and the checks of the widths of a key
   (`SecretKey::to_bytes`, `SecretKey::validate`) and of its decoding, which stopped at the first
