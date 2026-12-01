@@ -4,6 +4,45 @@ All notable changes to this crate. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); the crate follows
 [Semantic Versioning](https://semver.org/).
 
+## [0.2.1] - 2026-11-30
+
+Every output is that of 0.2.0, with and without the features: keys, preimages and encodings.
+
+### Added
+
+- **Key generation in constant time**, with the feature `constant-time`, at `Params::PCS` and
+  `Params::FALCON_1024` (the parameter sets whose sizes the tables of the new NTRUSolve cover).
+  NTRUSolve computes on integers of a fixed number of words in RNS (`src/keygen/rns`, on
+  fn-dsa-kgen's arithmetic), with the same `(F, G)` as the big-integer solver (102,000 keys
+  per set, no difference), the second Gram–Schmidt norm of a candidate uses a constant-time
+  division, and key generation runs with Arm's DIT set. A solve takes about 9 times as long
+  (45 ms against 5 ms at `Params::PCS` on an Apple M4). Other parameter sets keep the
+  big-integer solver.
+- Division and square root by integer arithmetic (`src/ctf64.rs`, from fn-dsa-sign's emulated
+  floating point), with the processor's results bit for bit, in the ffLDL tree of
+  `ExpandedKey::new` and in the checks of key generation, with the feature `constant-time`.
+- The feature `ctgrind` and `tests/ctgrind.rs`: Memcheck's constant-time check of key
+  generation, the decoding and expansion of a key, SampPre and a product by a secret ternary
+  polynomial, which passes with no report,
+  with and without `simd` (`tools/ctgrind.sh`, a CI job on x86-64 and AArch64 Linux).
+
+### Fixed
+
+- Branches on secret values that the Memcheck check found, with the same outputs: the rounding
+  of SampPre's lattice point to integers (its saturating conversions), and the checks of the
+  widths of a secret key in `SecretKey::to_bytes` and `SecretKey::validate` and of its decoding,
+  and the check of `RqPoly::from_coeffs`, which stopped at the first coefficient out of range.
+  For a valid key and canonical coefficients each went the same way every time
+  (`docs/security.md`, "Checked under Memcheck").
+- The crate documentation listed `constant-time` as a default feature. It has been off by default
+  since 0.2.0.
+
+### Changed
+
+- `sha2` 0.10 is a new dev-dependency, for the unit tests of the code from fn-dsa-kgen.
+- The long tests of the new solver and of the constant-time division run only with
+  `NTRU_TRAPDOOR_LONG=1`.
+
 ## [0.2.0] - 2026-11-30
 
 SampPre's outputs change: its sampler is at version 2 and its seed label is

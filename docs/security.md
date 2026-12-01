@@ -107,10 +107,11 @@ to 5). The following remain:
   reads 9 more bytes.
 - at `Params::FALCON_1024`, fn-dsa's Bernoulli test, lazy comparison and shortcut included, which
   the bit-exact parity with fn-dsa requires.
-- key generation: the candidate loop, the big-integer NTRUSolve, and the checks of a candidate
-  and the ffLDL tree, which divide and take square roots in `f64` (as does `ExpandedKey::new`),
-  and without the feature `constant-time` the bisection of the table of the sampler of `f` and
-  `g` ("Open work" below).
+- without the feature `constant-time`, key generation (the big-integer NTRUSolve, the division
+  and square roots of its checks in `f64` and the bisection of the table of the sampler of `f`
+  and `g`) and the expansion of a key (its division and square roots in `f64`). With the
+  feature both run in constant time as well, key generation at the parameter sets that the
+  tables of its NTRUSolve cover ("Key generation" below).
 - without the feature `constant-time`, the shortcut of the Bernoulli test and the direct form of
   the base draw's tie test, with the same outputs.
 
@@ -178,44 +179,129 @@ all with the same outputs as the faster code they replace:
 - the comparison of two `Preimage`s without an early exit.
 - Arm's data-independent timing (DIT) around SampPre (each call of `samp_pre` and of
   `samp_pre_attempt`, and each group of `samp_pre_batch` on the thread that runs it),
-  `ExpandedKey::new`, and the decoding and checks of a secret key, through side-channel-toolkit's
-  guard. The architecture promises that the time of the arithmetic, the conditional selects and
-  the loads and stores does not depend on their data only while DIT is set, and on Apple's M3 DIT
-  also turned off the data memory-dependent prefetcher in the measurements of the GoFetch
-  authors (USENIX Security 2024). On an Apple M4 it made SampPre 1 % to 2 % slower and
-  `ExpandedKey::new` 5 % slower, and with every measure of the feature SampPre at `Params::PCS`
-  took 2 % less time than without it [measured, criterion medians of three interleaved rounds,
-  load 4 to 6].
+  `ExpandedKey::new`, key generation, and the decoding and checks of a secret key, through
+  side-channel-toolkit's guard. The architecture promises that the time of the arithmetic, the
+  conditional selects and the loads and stores does not depend on their data only while DIT is set,
+  and on Apple's M3 DIT also turned off the data memory-dependent prefetcher in the measurements of
+  the GoFetch authors (USENIX Security 2024). On an Apple M4 it made SampPre 1 % to 2 % slower and
+  `ExpandedKey::new` 5 % slower, and with every measure of the feature SampPre at `Params::PCS` took
+  2 % less time than without it [measured, criterion medians of three interleaved rounds, load 4 to
+  6].
 - in key generation, a scan of every entry of the table of the sampler of `f` and `g` (the 240
   of 348 entries whose top 63 bits are nonzero at `Params::PCS`, the rest can only tie), with the
   tie counted from the same comparisons and the sign applied by a mask, in place of a bisection
   and a branch on the sign. On an Apple M4 it makes the draw of 2048 coefficients take 92 to
-  99 µs against 40 µs, and `trapgen` at `Params::PCS` 7.1 to 7.3 ms against 6.3 ms [measured,
-  load 7 to 8, criterion, two interleaved runs].
+  99 µs against 40 µs [measured, load 7 to 8, criterion, two interleaved runs].
+- in key generation, NTRUSolve on integers of a fixed number of words in place of big integers,
+  at the parameter sets whose sizes its tables cover, with the same `(F, G)` ("Key generation"
+  below). On an Apple M4 a solve takes 45 ms against 5 ms at `Params::PCS` and 20 ms against
+  3 ms at `Params::FALCON_1024` [measured, medians over 50 keys, load 4 to 5], and `trapgen`
+  at `Params::PCS` takes 66 to 68 ms against 5.9 ms, and at `Params::FALCON_1024` 29 to
+  30 ms against 4.1 to 5.3 ms [criterion medians of two interleaved rounds, load 4 to 11].
+- division and square root by integer arithmetic (`src/ctf64.rs`, from fn-dsa-sign's emulated
+  floating point), with the processor's results bit for bit, where they apply to the key: the
+  second Gram–Schmidt norm of a candidate and the ffLDL tree of `ExpandedKey::new`. These are
+  not data-independent instructions on every processor, and Arm's DIT does not cover them.
+  On an Apple M4 they make `ExpandedKey::new` about 10 times slower, 520 to 630 µs against 52
+  to 55 µs at both parameter sets [the same runs]. A key is expanded once.
 
 Without the feature these run faster and in variable time. The measures that cost nothing stay:
 the floors and roundings without library calls, the masked estimate of the Bernoulli test and
 the reductions without a division.
 
-### Open work: key generation in constant time
+### Key generation
 
-Key generation is not constant time, and no release claims otherwise. NTRUSolve computes with
-`num-bigint`, whose time depends on the values and which cannot wipe its buffers, the loop over
-candidates for `f` and `g` restarts on conditions of the secret polynomials, and the checks of a
-candidate and of the ffLDL tree divide and take square roots in `f64`. A trace of the timing of
-one key generation could reveal the trapdoor, which SampPre's leaks, if any, could only do over
-many calls. Until the planned replacement, a port of fn-dsa-kgen's constant-time NTRUSolve
-(fixed-size integers in RNS, no big integers), generate keys offline, on a machine whose timing
-an attacker cannot observe.
+With the feature `constant-time`, key generation runs in constant time at the parameter sets
+that the tables of its NTRUSolve cover (`Params::PCS` and `Params::FALCON_1024`), as far as `f64`
+addition and multiplication do. It draws candidates `(f, g)` and drops each one that fails a
+check, until one passes. How many candidates it draws, and which check drops each, depend on the
+dropped candidates only, which are independent of the key, since each is drawn afresh from the
+stream. The rest takes no branch and computes no address from a candidate:
+- the sampler of `f` and `g` scans its whole table (above). A draw that comes out as `(+, 0)` is
+  drawn again, which reveals that event and nothing about the value that replaces it, and a tie
+  of its top 63 bits with an entry (probability below 2^-55 per draw) reads more bytes.
+- the first norm is a sum of squares, and the second takes the inverses of
+  `|f̂_j|² + |ĝ_j|²` with the constant-time division.
+- the inverse of `f` modulo `q` reveals only whether `f` is a unit.
+- NTRUSolve (`src/keygen/rns`) computes on integers of a fixed number of 31-bit words, which its
+  tables give per depth and parameter set, with fn-dsa-kgen's arithmetic in RNS: its NTT, its
+  CRT and its binary GCD, with 600 primes where fn-dsa has 308. It keeps the structure of
+  fn-dsa's solver but not its reduction. fn-dsa's binary GCD needs both resultants odd, which
+  fn-dsa obtains by drawing `f` and `g` of odd parity, and this crate does not. When one
+  resultant is even, the GCD runs on the sum of the two, and the Bézout coefficients are mapped
+  back, with masks. fn-dsa reduces `F` alone, by `F/f`, which failed for 47 % of this crate's
+  candidates at `q = 12289` that pass the norm checks (188 of 400, at depths 6 to 8, where few
+  FFT slots carry the products of hundreds of values of `f̂`), and fn-dsa then draws again. This
+  solver reduces `(F, G)` by Babai's quotient `(F f* + G g*)/(f f* + g g*)`, as the big-integer
+  solver does, in `f64` with the crate's FFT, 16 bits per round on a fixed schedule. The values
+  of `f` and `g` in the slots of the FFT come from products of their values at depth 0, since
+  the FFT of their coefficients would lose c bits in a slot c bits below the largest, and c
+  reached 69 bits at depth 8 over 2000 keys. A round's quotient may take 62 bits. Two last rounds
+  at depth 0 give Babai's point itself, which does not depend on the solution that the reduction
+  starts from.
+- the widths of `(F, G)` and the NTRU equation are checked over every coefficient, and only the
+  verdicts are revealed.
+- the ffLDL tree divides and takes square roots with the constant-time versions.
 
-The expansion of a key (`ExpandedKey::new`) is not constant time either: it divides and takes
-square roots in `f64` to build the ffLDL tree, once per key, and division and square root are
-not data-independent on every processor (Arm's DIT does not cover them). Its other operations
-take no branch on the key under Memcheck on x86-64, but for the verdict of its check of the
-leaves, which took its extremes by branches up to 0.1.4. A version without
-them, by Newton's iterations of products, would change the tree in its last bits, hence the
-preimages and the bit-exact parity with fn-dsa. Expand keys where they are generated or loaded
-once, so that an attacker sees at most one trace per key.
+The new NTRUSolve returns the same `(F, G)` as the big-integer one. On 102,000 keys of each of the
+two parameter sets (100,000 on an AMD EPYC, 2000 on an Apple M4) the two returned the same solution,
+and on 1000 candidates of each set that pass the norm checks both solved or both failed, without
+exception [measured, `keygen::rns` tests]. Both return Babai's point, which they could miss only
+where a last quotient rounds within its `f64` error of a half-integer, and no key did. The tables
+were measured on 1000 keys of the exact Sage solver per set, with a margin of 8 standard deviations
+(`keygen::rns::Profile`). A value that outgrows its words makes the solver fail and the candidate is
+dropped, and the exact check of the NTRU equation that follows rules out a wrong key. At a parameter
+set that no table covers (another `q`, `n` or `σ_fg`, or a larger Gram–Schmidt bound), key
+generation solves with big integers, in variable time.
+
+Without the feature, key generation keeps the big-integer NTRUSolve, the processor's division
+and square root and the bisection of the sampler's table, faster and in variable time. A trace
+of the timing of one key generation could then reveal the trapdoor, which SampPre's leaks, if
+any, could only do over many calls: generate keys offline, on a machine whose timing an
+attacker cannot observe, or turn the feature on.
+
+The expansion of a key (`ExpandedKey::new`) divides and takes square roots to build the ffLDL
+tree, once per key. With the feature these are the constant-time versions, whose results are
+the processor's bit for bit, so that the tree, the preimages and the parity with fn-dsa are
+unchanged. Without it they are the processor's instructions. Its other operations take no
+branch on the key (below).
+
+### Checked under Memcheck
+
+`tests/ctgrind.rs` (feature `ctgrind`, run by `tools/ctgrind.sh`) runs key generation at both
+parameter sets, the decoding and expansion of a key, three calls of SampPre and a product by a
+secret ternary polynomial (`RqPoly::from_coeffs`, `PreparedRqPoly::mul_ternary`) at
+`Params::PCS` under Valgrind's Memcheck, with the seeds, the bytes of the key and the ternary
+coefficients marked undefined, so that
+Memcheck reports every branch and every memory address that depends on them (the method of
+ctgrind). The crate marks public what is revealed by design (`src/ctgrind.rs`: whether a
+candidate is dropped, whether NTRUSolve succeeds, whether a draw, a trial or an attempt is
+repeated, whether an element is a unit, whether a key decodes and fits, whether its leaves are
+in range, whether coefficients are in range and whether a factor is ternary, which the time of
+`mul_ternary` reveals as documented, and the preimages that SampPre returns and the public keys),
+so that the check passes only with no report
+at all. It passes, with and without
+`simd`, on an AMD EPYC (x86-64, rustc 1.100.0, 2026-11-30), and CI runs it on x86-64 and
+AArch64 Linux. The first runs found branches where the source has none, fixed with the same
+outputs:
+- in the new NTRUSolve, before any release: fn-dsa-kgen's signed normalization of CRT values
+  (`zint_norm_zero`), which the compiler left by a branch once the comparison was decided and
+  whose conditional subtraction it chose by a branch, and the clamps of exponents, compiled to
+  branches. The values are now opaque to the compiler, and the quotient is rounded from its
+  bits rather than by a conversion instruction.
+- in 0.2.0: the rounding of SampPre's lattice point to integers, whose saturating conversions
+  compiled to comparisons and branches on the point, and the checks of the widths of a key
+  (`SecretKey::to_bytes`, `SecretKey::validate`) and of its decoding, which stopped at the first
+  coefficient out of range, and so did the check of `RqPoly::from_coeffs`, on the secret
+  coefficients that a caller may pass (found by an application's run under Memcheck, which passes
+  them, and checked here since). For a valid key each went the same way every time, so that neither
+  the time nor the path of these operations depended on the key, but each compared secret values by
+  a branch. The point is now converted from its bits, a value out of range drops the attempt as the
+  saturated value did, and the checks run over every coefficient with masks and reveal only their
+  verdict.
+
+Valgrind runs neither AVX-512 code nor the macOS and Windows targets, which this check does not
+cover, and it checks the code that one compiler produced.
 
 ## Wiping
 
@@ -223,10 +309,11 @@ Secret keys, expanded keys, PRNG states, preimages and the scratch buffers that 
 are wiped on drop, and so are the Keccak states and seeds of `samp_pre_batch` and the
 polynomials that `SecretKey::from_parts` refuses, with the feature `zeroize` (on by default).
 Explicit calls of `Zeroize::zeroize` and the `Zeroizing` buffer of `SecretKey::to_bytes` wipe
-with or without it. NTRUSolve's intermediates are not wiped: `num-bigint` cannot wipe its
-buffers, and the crate's
-own limb buffers (`keygen::flat::Flat`) and the `f64` buffers of its Babai reduction are left as
-well, since wiping them would cost about 5 % of key generation and still leave the big integers.
+with or without it. With the feature `constant-time`, NTRUSolve's intermediates are buffers of
+fixed size, wiped with the feature `zeroize`. Without it, the big-integer NTRUSolve's are not
+wiped: `num-bigint` cannot wipe its buffers, and the crate's own limb buffers
+(`keygen::flat::Flat`) and the `f64` buffers of its Babai reduction are left as well, since
+wiping them would cost about 5 % of key generation and still leave the big integers.
 Copies on the stack, which no type owns, are not wiped either.
 
 ## Input validation

@@ -335,7 +335,7 @@ pub fn poly_invnorm2_fft(logn: u32, d: &mut [f64], f: &[f64], g: &[f64]) {
     for i in 0..hn {
         let nf = f[i] * f[i] + f[i + hn] * f[i + hn];
         let ng = g[i] * g[i] + g[i + hn] * g[i + hn];
-        d[i] = 1.0 / (nf + ng);
+        d[i] = crate::ctf64::recip_secret(nf + ng);
     }
 }
 
@@ -353,7 +353,7 @@ pub fn poly_ldl_fft(logn: u32, g00: &[f64], g01: &mut [f64], g11: &mut [f64]) {
     {
         // g00 and g11 are self-adjoint.
         let (x_re, x_im) = (*l_re, *l_im);
-        let inv_g00_re = 1.0 / g00_re;
+        let inv_g00_re = crate::ctf64::div_secret(1.0, g00_re);
         let (mu_re, mu_im) = (x_re * inv_g00_re, x_im * inv_g00_re);
         let zo_re = mu_re * x_re + mu_im * x_im;
         *d11 -= zo_re;

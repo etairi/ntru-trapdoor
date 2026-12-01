@@ -17,16 +17,19 @@ PKC 2025), and ships that parameter set next to Falcon-1024's.
 
 ## Status
 
-ntru-trapdoor is research code, version 0.1.
+ntru-trapdoor is research code, version 0.2.
 
 - **Not audited.** No independent review of the code has taken place.
 - **Checked against fn-dsa.** At Falcon-1024's parameters, the preimage sampler reproduces Thomas
   Pornin's [fn-dsa](https://github.com/pornin/rust-fn-dsa) signatures bit for bit.
-- **SampPre in constant time at the PCS set, key generation not.** Since 0.2.0 the preimage
-  sampler at `Params::PCS` reads a fixed number of random bytes per trial and, with the feature
-  `constant-time`, runs the same operations on every trial, as far as native floating point is
-  constant time. Key generation runs in variable time: generate keys offline. See the
-  [security notes](docs/security.md).
+- **SampPre and key generation in constant time, with the feature `constant-time`.** The
+  preimage sampler at `Params::PCS` reads a fixed number of random bytes per trial and, with the
+  feature, runs the same operations on every trial. Key generation, at `Params::PCS` and
+  Falcon-1024, solves the NTRU equation on integers of a fixed number of words, with the same
+  keys as without the feature. Both hold as far as native floating-point addition and
+  multiplication are constant time, and Memcheck finds no branch or memory address on secret
+  values in them (`tests/ctgrind.rs`, in CI). Without the feature key generation runs in
+  variable time: generate keys offline then. See the [security notes](docs/security.md).
 - **Distribution.** The sampling tables and rejection steps are exact. The floating-point error
   of the fast Fourier sampler is measured, not bounded a priori. See
   [distribution and precision](docs/precision.md).
@@ -42,11 +45,11 @@ later (edition 2024).
 
 ```toml
 [dependencies]
-ntru-trapdoor = "0.1"
+ntru-trapdoor = "0.2"
 ```
 
 The optional `parallel` feature runs `samp_pre_batch` on all cores, through rayon:
-`ntru-trapdoor = { version = "0.1", features = ["parallel"] }`. The optional `simd` feature
+`ntru-trapdoor = { version = "0.2", features = ["parallel"] }`. The optional `simd` feature
 chooses SIMD kernels at run time, with the same outputs, in the crate's only module with
 `unsafe` code:
 - On x86-64, SampPre runs a copy of its code compiled for x86-64-v3 (AVX2, BMI1, BMI2, LZCNT
@@ -77,14 +80,24 @@ ntru-trapdoor = { version = "0.2", features = ["constant-time"] }
 It selects the measures against timing side channels that cost time (the base draw's test for a
 tie without a branch, the Bernoulli test's threshold on every trial, the comparison of preimages
 without an early exit, the scan of the whole table of the sampler of `f` and `g`, and the CRT's
-mask hidden from the compiler), and it runs SampPre, the expansion of a secret key and its
-decoding and checks with Arm's DIT set, through side-channel-toolkit. On an Apple M4, SampPre
-took 2 % less time with the feature than without it at `Params::PCS` and 3 % more at
-Falcon-1024, the expansion of a secret key 4 % more, and key generation about 15 % more. The
+mask hidden from the compiler), key generation in constant time (NTRUSolve on integers of a
+fixed number of words, with the same keys, and division and square root by integer arithmetic,
+with the processor's results, also in the expansion of a key), and it runs SampPre, key
+generation, the expansion of a secret key and its decoding and checks with Arm's DIT set,
+through side-channel-toolkit. On an Apple M4, SampPre took 2 % less time with the feature than
+without it at `Params::PCS` and 3 % more at Falcon-1024, the expansion of a secret key
+about 10 times as long (0.52 ms against 52 µs), and key generation about 11 times as long at `Params::PCS` (66 ms against
+5.9 ms). The
 feature `zeroize`, on by default, wipes secrets by itself, on drop and in the scratch buffers of
 an operation (explicit calls of `zeroize` wipe either way). Both keep the outputs: without them
 the crate is faster, runs in variable time and leaves secrets in freed memory. See the [security
 notes](docs/security.md).
+
+The feature `ctgrind` (which implies `constant-time`) builds the check under Valgrind's
+Memcheck: `tools/ctgrind.sh` runs key generation, the decoding and expansion of a key and
+SampPre with the seeds and the key marked secret, and fails on any branch or memory address that
+depends on them, apart from what the crate reveals by design (whether a candidate or an attempt
+is dropped, whether a key is valid).
 
 ## Quick start
 

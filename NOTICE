@@ -29,6 +29,15 @@ the version that was read, what is ported, and the licence of the source.
      - fn-dsa-kgen/src/mp31.rs and poly.rs: arithmetic modulo 31-bit primes and the NTT
        (the CRT lift, the prepared products, the norm-tower inversion and the NTT check of
        fG - gF = q around them are new)                              -> src/ring/
+     - fn-dsa-kgen/src/mp31.rs, zint31.rs and poly.rs, kept in fn-dsa's layout (crates.io
+       fn-dsa-kgen 0.4.0): arithmetic modulo 31-bit primes, big integers in 31-bit words (CRT,
+       binary GCD) and the operations on polynomials with big coefficients. Modified: the PRIMES
+       table extended from 308 to 600 primes by fn-dsa's rule, i16 small coefficients, the
+       functions that the new solver does not call removed, and two values of zint_norm_zero
+       made opaque to the compiler. The NTRUSolve built on them is new (fn-dsa's ntru.rs was
+       not kept)                                                     -> src/keygen/rns/
+     - fn-dsa-sign/src/flr_emu.rs:209-226 and :601-719 (FLR::make, make_z, set_div, sqrt): the
+       constant-time division and square root                       -> src/ctf64.rs
      - the GAUSS0 table (fn-dsa-sign/src/sampler.rs:78-97)           -> src/tables.rs
      - fn-dsa-comm/src/codec.rs:7-71: trim_i8_encode and trim_i8_decode, generalised from i8
        to i16 coefficients, widths up to 16 bits and a zero-padded last byte

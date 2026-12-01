@@ -72,6 +72,9 @@ fn decode_poly(bytes: &[u8], n: usize, w: u32) -> Result<Secret<Vec<i16>>, Error
     let mut acc = 0u32;
     let mut acc_len = 0u32;
     let mut it = bytes.iter();
+    // Over every coefficient, with masks: only the verdict is revealed (and marked public for
+    // the Memcheck check), not which coefficient is invalid.
+    let mut bad = 0u32;
     for _ in 0..n {
         while acc_len < w {
             acc |= (*it.next().ok_or(Error::InvalidLength)? as u32) << acc_len;
@@ -80,13 +83,14 @@ fn decode_poly(bytes: &[u8], n: usize, w: u32) -> Result<Secret<Vec<i16>>, Error
         let v = acc & mask;
         acc >>= w;
         acc_len -= w;
-        if v == sign {
-            return Err(Error::InvalidEncoding);
-        }
+        // 1 iff v == sign (v ^ sign < 2^16)
+        bad |= (v ^ sign).wrapping_sub(1) >> 31;
         // Sign extension of a w-bit two's-complement value.
         out.push((v ^ sign).wrapping_sub(sign) as i32 as i16);
     }
-    if acc != 0 || it.next().is_some() {
+    // nonzero padding bits
+    bad |= acc;
+    if !crate::ctgrind::public_bool(bad == 0) || it.next().is_some() {
         return Err(Error::InvalidEncoding);
     }
     Ok(out)

@@ -1,6 +1,6 @@
 [package]
 name = "ntru-trapdoor"
-version = "0.2.0"
+version = "0.2.1"
 edition = "2024"
 # The MSRV of the PCS, Jali and the OpenVTC workspace, the intended consumers.
 rust-version = "1.95"
@@ -48,12 +48,17 @@ default = ["zeroize"]
 # may time SampPre or the handling of a secret key (README). The measures against timing side
 # channels that cost time: the base draw's test for a tie from the same fixed-length sums as its
 # count, the constant-time comparison of preimages, the full-table scan of the sampler of f and
-# g, the CRT's mask hidden from the compiler, and Arm's DIT around SampPre, the expansion and
-# the checks of a secret key. Without it these are faster and run in variable time, with the
+# g, the CRT's mask hidden from the compiler, NTRUSolve on integers of a fixed number of words
+# and division and square root by integer arithmetic in key generation and the expansion, and
+# Arm's DIT around SampPre, key generation, the expansion and the checks of a secret key. Without it these are faster and run in variable time, with the
 # same outputs. The measures that cost nothing stay: the floor and rounding of SampPre without
 # library calls, its Bernoulli estimate without a branch, and the reductions modulo q without a
 # division (docs/security.md, "Side channels").
 constant-time = ["dep:side-channel-toolkit"]
+# Memcheck's constant-time check (`tests/ctgrind.rs`, run under Valgrind; CI runs it): Valgrind
+# client requests that mark what is revealed by design as defined (`src/ctgrind.rs`). Implies
+# `constant-time`. Without Valgrind the requests do nothing.
+ctgrind = ["constant-time", "side-channel-toolkit/ctgrind"]
 # The wiping of secrets that happens by itself: on drop (secret keys, expanded keys, PRNG states,
 # preimages) and of the scratch buffers of an operation. Explicit calls of `Zeroize::zeroize` and
 # the `Zeroizing` buffers that the API returns wipe either way.
@@ -79,6 +84,8 @@ fn-dsa = "=0.4.0"
 fn-dsa-comm = "=0.4.0"
 # Known-answer vectors written in hex in the tests.
 hex = "0.4.3"
+# The unit tests of the RNS solver ported from fn-dsa-kgen hash their outputs with SHA-256.
+sha2 = "0.10"
 
 [[bench]]
 name = "sign"

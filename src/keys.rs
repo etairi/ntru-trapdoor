@@ -40,6 +40,9 @@ impl PublicKey {
     /// For crate code whose `params` passed [`Params::validate`] and whose `h` has their ring.
     pub(crate) fn from_valid(params: &Params, h: RqPoly) -> PublicKey {
         debug_assert!(h.matches(params));
+        // public by design, though computed from the secret key (Memcheck check)
+        let mut h = h;
+        crate::ctgrind::public_slice(&mut h.c);
         PublicKey {
             params: *params,
             h,

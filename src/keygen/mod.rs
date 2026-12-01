@@ -9,7 +9,9 @@
 //!    `crate::fft` (fn-dsa-kgen/src/lib.rs:292-302 and ntru.rs:18-43 compute the same two
 //!    norms at $`q=12289`$; falcon-rust src/math.rs:1536-1568 in floating point).
 //! 3. $`f`$ invertible modulo $`q`$ and $`h=g\,f^{-1}`$ ([`RqPoly::inverse`]).
-//! 4. NTRUSolve ([`ntru_solve`], big integers, stage 1): $`fG-gF=q`$, Babai-reduced.
+//! 4. NTRUSolve: $`fG-gF=q`$, Babai-reduced. With the feature `constant-time` at the parameter
+//!    sets that its tables cover, on integers of a fixed number of words in constant time
+//!    (`rns`), otherwise with big integers ([`ntru_solve`], stage 1), with the same solutions.
 //! 5. $`F,G`$ fit `sk_big_fg_bits`; exact check $`fG-gF=q`$ over $`\mathbb Z[x]/(x^d+1)`$ (the
 //!    two-prime NTT; the big-integer version in `bigpoly` serves as the tests' oracle).
 //! 6. The leaf check of [`crate::ExpandedKey::new`]: every leaf width in the base sampler's
@@ -18,20 +20,23 @@
 //!    norm tests; `params` module documentation).
 //!
 //! Randomness: one stream `Shake256Prng::from_parts(["ntru-trapdoor/v1/keygen", LE32(q),
-//! [logn], seed])`; candidates are drawn from it in order (f, then g). Variable time: the
-//! binary-search CDT, the rejection loop and the big-integer solver leak timing (design.md §10).
+//! [logn], seed])`, from which candidates are drawn in order (f, then g). With the feature
+//! `constant-time` the CDT scan, the checks, the solver and the tree run in constant time, and
+//! the rejection loop reveals only the outcomes of the dropped candidates (docs/security.md, "Key
+//! generation"). Without it, the binary-search CDT and the big-integer solver leak timing.
 //!
 //! Submodules: `gauss` ($`f,g`$ sampler), `gs` (the norms), `bigpoly` (Kronecker products,
 //! field norm, lift, exact NTRU equation), `flat` (the allocation-free limb arithmetic of the
-//! Babai reduction), `xgcd` (Lehmer), `solve` (NTRUSolve), `trapgen` (the candidate loop,
-//! `public_key`, `validate`).
+//! Babai reduction), `xgcd` (Lehmer), `solve` (NTRUSolve on big integers), `rns` (NTRUSolve in
+//! constant time), `trapgen` (the candidate loop, `public_key`, `validate`).
 
-mod bigpoly;
+pub(crate) mod bigpoly;
 mod flat;
-mod gauss;
-mod gs;
-mod solve;
-mod trapgen;
+pub(crate) mod gauss;
+pub(crate) mod gs;
+mod rns;
+pub(crate) mod solve;
+pub(crate) mod trapgen;
 mod xgcd;
 
 #[cfg(test)]

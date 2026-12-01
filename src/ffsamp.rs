@@ -207,7 +207,7 @@ impl ExpandedKey {
                 hi = select_u64(bits > hi, bits, hi);
             });
             let (vmin, vmax) = (f64::from_bits(lo), f64::from_bits(hi));
-            if !ok {
+            if !crate::ctgrind::public_bool(ok) {
                 crate::wipe::slice(&mut tree);
                 crate::wipe::slice(&mut basis);
                 return Err(Error::LeafOutOfRange);
@@ -276,7 +276,7 @@ fn build_tree(
         let g00_re = g00[0];
         let (g01_re, g01_im) = (g01[0], g01[1]);
         let g11_re = g11[0];
-        let inv_g00_re = 1.0 / g00_re;
+        let inv_g00_re = crate::ctf64::div_secret(1.0, g00_re);
         let (mu_re, mu_im) = (g01_re * inv_g00_re, g01_im * inv_g00_re);
         let zo_re = mu_re * g01_re + mu_im * g01_im;
         let d00_re = g00_re;
@@ -284,8 +284,8 @@ fn build_tree(
         tree[0] = mu_re;
         tree[1] = -mu_im;
         // Leaf values 1/sigma' (sampler.rs:532, :553): right leaf (t1) first, then left (t0).
-        tree[2] = d11_re.sqrt() * inv_sigma;
-        tree[3] = d00_re.sqrt() * inv_sigma;
+        tree[2] = crate::ctf64::sqrt_secret(d11_re) * inv_sigma;
+        tree[3] = crate::ctf64::sqrt_secret(d00_re) * inv_sigma;
         return;
     }
 

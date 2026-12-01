@@ -148,7 +148,8 @@ fn pow_mod(mq: &ModQ, b: u32, e: u32) -> u32 {
 /// reached for a prime $`q`$ only when $`x=0`$).
 fn scalar_inverse(mq: &ModQ, x: u32, q: u32) -> Option<u32> {
     let f = pow_mod(mq, x, q - 2);
-    if mq.reduce(x as u64 * f as u64) == 1 {
+    // revealed by design: whether the element is a unit (q prime: whether x != 0)
+    if crate::ctgrind::public_bool(mq.reduce(x as u64 * f as u64) == 1) {
         return Some(f);
     }
     // Extended Euclid on (q, x): r_i = s_i q + t_i x.

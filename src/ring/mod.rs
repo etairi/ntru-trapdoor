@@ -182,7 +182,10 @@ impl PreparedRqPoly {
             self.q == t.q && self.n() == t.c.len(),
             "PreparedRqPoly: modulus or degree mismatch"
         );
-        if !ntt::ternary_fits_p1(self.logn, self.q) || !ntt::is_ternary(self.q, &t.c) {
+        // whether t is ternary: revealed by design (documented above)
+        if !ntt::ternary_fits_p1(self.logn, self.q)
+            || !crate::ctgrind::public_bool(ntt::is_ternary(self.q, &t.c))
+        {
             return self.mul(t);
         }
         let ac1 = self

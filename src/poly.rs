@@ -75,7 +75,8 @@ impl RqPoly {
         if c.len() != params.n() {
             return Err(Error::InvalidLength);
         }
-        if c.iter().any(|&x| x >= params.q) {
+        // over every coefficient: only the verdict is revealed (the coefficients may be secret)
+        if crate::ctgrind::public_bool(c.iter().fold(false, |a, &x| a | (x >= params.q))) {
             return Err(Error::InvalidEncoding);
         }
         Ok(RqPoly {

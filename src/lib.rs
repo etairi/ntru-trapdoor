@@ -81,21 +81,29 @@
 //! of bytes per trial and, with the feature `constant-time`, runs the same operations on every
 //! trial (version 2, the seed label `ntru-trapdoor/v2/samp-pre`), so that SampPre there is
 //! constant time as far as `f64` arithmetic is. [`Params::FALCON_1024`] keeps fn-dsa's Bernoulli
-//! test, for the parity tests. Native `f64` arithmetic, the rejection loops and key
-//! generation (big-integer NTRUSolve, the checks of a candidate in `f64`, and without the feature
-//! `constant-time` the bisection of the table of the sampler of $`f,g`$) are variable time. The
-//! ring arithmetic uses masks, and the reductions of signed integers modulo $`q`$ divide by
-//! nothing. The inverse reveals only whether an element is a unit. [`PreparedRqPoly::mul_ternary`]
-//! also reveals whether its operand is ternary. Secret keys, expanded keys, PRNG states and
-//! preimages are wiped on drop. NTRUSolve's intermediates are not: num-bigint cannot wipe its
-//! buffers, and the crate's own limb buffers are left as well (docs/security.md).
+//! test, for the parity tests. With the feature, key generation at both parameter sets and the
+//! expansion of a key run in constant time as well: NTRUSolve on integers of a fixed number of
+//! words, with the same solutions as the big-integer one, and division and square root by
+//! integer arithmetic, with the processor's results. Native `f64` arithmetic, the rejection
+//! loops (whose outcomes do not depend on the key) and, without the feature, key generation
+//! and the division and square roots of the expansion are variable time. Memcheck finds no
+//! branch or address on secret values in key generation, the expansion and SampPre
+//! (`tests/ctgrind.rs`). The ring arithmetic uses masks, and the reductions of signed integers
+//! modulo $`q`$ divide by nothing. The inverse reveals only whether an element is a unit.
+//! [`PreparedRqPoly::mul_ternary`] also reveals whether its operand is ternary. Secret keys,
+//! expanded keys, PRNG states and preimages are wiped on drop, and with the feature
+//! `constant-time` NTRUSolve's intermediates too. The big-integer NTRUSolve's are not:
+//! num-bigint cannot wipe its buffers (docs/security.md).
 //!
 //! ## Features
 //!
-//! - `constant-time` (default): the measures against timing side channels that cost time, with
-//!   the same outputs as without them: the base draw's test for a tie from the sums of its count,
-//!   the constant-time comparison of [`Preimage`]s and the full-table scan of the sampler of
-//!   $`f,g`$. Without it these are faster and run in variable time.
+//! - `constant-time` (off by default): the measures against timing side channels that cost time,
+//!   with the same outputs as without them: the base draw's test for a tie from the sums of its
+//!   count, the constant-time comparison of [`Preimage`]s, the full-table scan of the sampler of
+//!   $`f,g`$, NTRUSolve on integers of a fixed number of words, division and square root by
+//!   integer arithmetic, and Arm's DIT. Without it these are faster and run in variable time.
+//! - `ctgrind`: Memcheck's constant-time check (`tests/ctgrind.rs`, run under Valgrind): the
+//!   crate marks public what it reveals by design. Implies `constant-time`.
 //! - `zeroize` (default): the wiping that happens by itself, on drop and of the scratch buffers of
 //!   an operation. Explicit calls of [`zeroize::Zeroize::zeroize`] and the
 //!   [`zeroize::Zeroizing`] buffers that the API returns wipe either way.
@@ -119,6 +127,8 @@
 #![warn(missing_docs)]
 
 // Shared types.
+mod ctf64;
+mod ctgrind;
 mod error;
 mod keys;
 mod params;

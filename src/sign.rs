@@ -233,7 +233,12 @@ pub fn samp_pre_attempt<P: Prng>(ek: &ExpandedKey, t: &RqPoly, prng: &mut P) -> 
     }
     let mut samp = SamplerZ::new(&ek.params, prng);
     let s = samp_pre_with(ek, t, &mut samp)?;
-    if s.norm_sq() <= ek.params.beta_sq {
+    // revealed by design: a rejected attempt is replaced by an independent one
+    if crate::ctgrind::public_bool(s.norm_sq() <= ek.params.beta_sq) {
+        let mut s = s;
+        // the output, public by design
+        crate::ctgrind::public_slice(&mut s.s0);
+        crate::ctgrind::public_slice(&mut s.s1);
         Some(s)
     } else {
         None
@@ -287,8 +292,16 @@ macro_rules! samp_pre_with_fn {
             // on the key and the samples). The casts saturate, and out-of-range values (which
             // cannot occur for a valid key) saturate in i32 so that the norm check rejects them.
             // The guard flags a coordinate farther than 2^-10 from an integer (or NaN).
-            let sat = |x: i64| x.clamp(i32::MIN as i64, i32::MAX as i64) as i32;
+            // Without saturating conversions, whose clamps compiled to branches on the lattice
+            // point (rustc 1.100, Memcheck): a value out of the range of i32 (which cannot
+            // occur for a valid key) sets the guard instead, and the attempt is dropped, as the
+            // norm check dropped the saturated value. In range, the result is the same.
             let mut off = false;
+            let to_i32 = |x: f64, off: &mut bool| -> i32 {
+                *off |= (x.abs() > 2_147_483_647.0) | x.is_nan();
+                const M: f64 = 6_755_399_441_055_744.0; // 1.5 * 2^52: x is an integer here
+                ((x + M).to_bits() as i64).wrapping_sub(M.to_bits() as i64) as i32
+            };
             let s0: Vec<i32> = t0
                 .iter()
                 .zip(t.c.iter())
@@ -296,7 +309,7 @@ macro_rules! samp_pre_with_fn {
                     let r = rint::<{ $round }>(v);
                     let d = (v - r).abs();
                     off |= (d > ROUND_GUARD) | d.is_nan();
-                    sat((c as i64).saturating_sub(r as i64))
+                    to_i32(c as f64 - r, &mut off)
                 })
                 .collect();
             let s1: Vec<i32> = t1
@@ -305,15 +318,16 @@ macro_rules! samp_pre_with_fn {
                     let r = rint::<{ $round }>(v);
                     let d = (v - r).abs();
                     off |= (d > ROUND_GUARD) | d.is_nan();
-                    sat(0i64.saturating_sub(r as i64))
+                    to_i32(-r, &mut off)
                 })
                 .collect();
             // A slice wipe (one volatile pass, with the feature `zeroize`). `Vec::zeroize` would
             // also wipe the capacity byte by byte, about 9 us here [measured, sign/README.md].
             wipe::slice(&mut buf);
             let s = Preimage { s0, s1 };
-            // On `None` the preimage is wiped when dropped.
-            (!off).then_some(s)
+            // On `None` the preimage is wiped when dropped. The guard is revealed by design (a
+            // dropped attempt is replaced by an independent one).
+            crate::ctgrind::public_bool(!off).then_some(s)
         }
     };
 }
@@ -354,7 +368,12 @@ pub(crate) fn samp_pre_attempt_v3<P: Prng>(
     let mut samp = SamplerZ::new(&ek.params, prng);
     let mut leaf = crate::sampler::FnSampler(|mu, isigma| samp.sample_v3(mu, isigma));
     let s = samp_pre_with_v3(ek, t, &mut leaf)?;
-    if s.norm_sq() <= ek.params.beta_sq {
+    // revealed by design: a rejected attempt is replaced by an independent one
+    if crate::ctgrind::public_bool(s.norm_sq() <= ek.params.beta_sq) {
+        let mut s = s;
+        // the output, public by design
+        crate::ctgrind::public_slice(&mut s.s0);
+        crate::ctgrind::public_slice(&mut s.s1);
         Some(s)
     } else {
         None

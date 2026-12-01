@@ -51,7 +51,8 @@ pub(crate) fn sample_fg<P: Prng>(params: &Params, prng: &mut P, out: &mut [i16])
                 // b = 1 and K = 0: the only branch is on that event.
                 let neg = (b as i16).wrapping_sub(1);
                 let z = (k ^ neg).wrapping_sub(neg);
-                if (b == 0) | (k != 0) {
+                // revealed by design: the replacement draw is independent
+                if crate::ctgrind::public_bool((b == 0) | (k != 0)) {
                     break z;
                 }
             } else {
@@ -107,7 +108,8 @@ fn draw_half_with<P: Prng>(table: &[u128], tops: &Tops, prng: &mut P) -> (i16, u
     } else {
         top_count_search(table, h)
     };
-    if tie {
+    // revealed: a tie of the top 63 bits (probability below 2^-55 per draw) reads more bytes
+    if crate::ctgrind::public_bool(tie) {
         // A tie: the low 65 bits of V decide.
         let lo = prng.next_u64();
         let last = (prng.next_u8() & 1) as u128;

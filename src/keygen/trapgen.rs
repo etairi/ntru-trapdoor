@@ -26,13 +26,18 @@ use crate::{Error, ExpandedKey, Params, PublicKey, RqPoly, SecretKey};
 /// Domain separator of the key-generation stream (design.md §5.1).
 pub(crate) const KEYGEN_DOMAIN: &[u8] = b"ntru-trapdoor/v1/keygen";
 
-/// `true` iff every $`|x_i|<2^{w-1}`$ (so $`-2^{w-1}`$, which the encoding rejects, fails).
+/// `true` iff every $`|x_i|<2^{w-1}`$ (so $`-2^{w-1}`$, which the encoding rejects, fails). Over
+/// every coefficient, with masks: only the verdict is revealed (and marked public for the
+/// Memcheck check), not where a coefficient fails.
 pub(crate) fn fits_width<T: Copy + Into<i64>>(x: &[T], w: u32) -> bool {
     let lim = 1i64 << (w - 1);
-    x.iter().all(|&v| {
+    let mut bad = 0u64;
+    for &v in x {
         let v: i64 = v.into();
-        -lim < v && v < lim
-    })
+        // negative iff v >= lim or v <= -lim
+        bad |= (((lim - 1 - v) | (v + lim - 1)) as u64) >> 63;
+    }
+    crate::ctgrind::public_bool(bad == 0)
 }
 
 /// The keygen PRNG: SHAKE256("ntru-trapdoor/v1/keygen" || LE32(q) || logn || seed).
@@ -61,6 +66,8 @@ pub(crate) fn trapgen_full(
     params: &Params,
     seed: &[u8; 32],
 ) -> Result<(PublicKey, SecretKey, ExpandedKey, KeygenStats), Error> {
+    // Arm's DIT over the whole key generation (feature `constant-time`).
+    let _dit = crate::dit::dit();
     params.validate()?;
     params.check_leaf_window()?;
     let n = params.n();
@@ -97,6 +104,7 @@ pub(crate) fn trapgen_from_fg(
     f: &[i16],
     g: &[i16],
 ) -> Result<(PublicKey, SecretKey), KeygenReject> {
+    let _dit = crate::dit::dit();
     if params.validate().is_err() {
         return Err(KeygenReject::Input);
     }
@@ -119,10 +127,11 @@ fn from_fg_checked(
         return Err(KeygenReject::Size);
     }
     // 2-3. Falcon's two Gram-Schmidt norms.
-    if !passes_norm_fg(params, sq_norm_fg(f, g)) {
+    // Each rejection below is revealed by design: the next candidate is drawn independently.
+    if !crate::ctgrind::public_bool(passes_norm_fg(params, sq_norm_fg(f, g))) {
         return Err(KeygenReject::NormFg);
     }
-    if !passes_norm_ortho(params, ortho_sq_norm(params, f, g)) {
+    if !crate::ctgrind::public_bool(passes_norm_ortho(params, ortho_sq_norm(params, f, g))) {
         return Err(KeygenReject::NormOrtho);
     }
     // 4. f invertible modulo q; h = g / f.
@@ -135,8 +144,17 @@ fn from_fg_checked(
         let gq = Secret::new(RqPoly::from_i16(params, g).map_err(|_| KeygenReject::Input)?);
         gq.mul(&finv)
     };
-    // 5. NTRUSolve.
-    let Some((big_f, big_g)) = solve::ntru_solve(params.q, f, g) else {
+    // 5. NTRUSolve. With the feature `constant-time`, on fixed-size integers in constant time
+    // where a profile covers the parameters (`keygen::rns`: the same (F, G) as the big-integer
+    // solver, about 9 times slower), and with big integers otherwise.
+    let profile = super::rns::Profile::for_params(params);
+    let solved = match profile {
+        Some(prof) if cfg!(feature = "constant-time") => {
+            super::rns::ntru_solve(params.logn, prof, f, g)
+        }
+        _ => solve::ntru_solve(params.q, f, g),
+    };
+    let Some((big_f, big_g)) = solved else {
         return Err(KeygenReject::Solve);
     };
     let (mut big_f, mut big_g) = (Secret::new(big_f), Secret::new(big_g));
@@ -160,7 +178,14 @@ fn from_fg_checked(
         big_f.zeroize();
         big_g.zeroize();
     }
-    if !ntt::ntru_equation_holds(params.logn, params.q, &sk.f, &sk.g, &sk.big_f, &sk.big_g) {
+    if !crate::ctgrind::public_bool(ntt::ntru_equation_holds(
+        params.logn,
+        params.q,
+        &sk.f,
+        &sk.g,
+        &sk.big_f,
+        &sk.big_g,
+    )) {
         return Err(KeygenReject::Solve);
     }
     sk.validated = true;
@@ -200,7 +225,9 @@ pub(crate) fn validate(sk: &SecretKey) -> Result<(), Error> {
     }
     // Exact, with eight NTTs whose residues are wiped (the big-integer check that this replaces
     // left copies of the trapdoor in freed memory and took about four times as long).
-    if !ntt::ntru_equation_holds(p.logn, p.q, &sk.f, &sk.g, &sk.big_f, &sk.big_g) {
+    if !crate::ctgrind::public_bool(ntt::ntru_equation_holds(
+        p.logn, p.q, &sk.f, &sk.g, &sk.big_f, &sk.big_g,
+    )) {
         return Err(Error::InvalidKey);
     }
     let fq = Secret::new(RqPoly::from_i16(p, &sk.f)?);

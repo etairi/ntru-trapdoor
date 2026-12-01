@@ -173,7 +173,8 @@ impl<'a, P: Prng> SamplerZ<'a, P> {
             } else {
                 ber_exp(self.prng, x, ccs)
             };
-            if accept {
+            // revealed by design: the acceptance rate does not depend on the centre or width
+            if crate::ctgrind::public_bool(accept) {
                 return s + z;
             }
         }
@@ -208,7 +209,9 @@ impl<P: Prng> LeafSampler for SamplerZ<'_, P> {
 fn centre<const ROUND: bool>(mu: f64) -> (i32, f64) {
     if ROUND {
         let fl = mu.floor();
-        if fl.abs() >= 4_611_686_018_427_387_904.0 {
+        // Marked public for the Memcheck check: no centre of a valid key reaches 2^62, so that
+        // the branch goes the same way for every key.
+        if crate::ctgrind::public_bool(fl.abs() >= 4_611_686_018_427_387_904.0) {
             return centre_far(mu);
         }
         return (fl as i64 as i32, mu - fl);
@@ -363,7 +366,8 @@ impl BaseGauss for HalfGauss31 {
         let b = (w & 1) as i32;
         let h = w >> 1;
         let (mut z, tie) = scan_top127((u128::from(h) << 64) | u128::from(m));
-        if tie {
+        // revealed: a tie (probability at most 41 * 2^-127) reads more bytes
+        if crate::ctgrind::public_bool(tie) {
             // Probability at most 41 * 2^-127: the low 65 bits decide (full 192-bit
             // comparison). L = l * 2 + last.
             let l = prng.next_u64();

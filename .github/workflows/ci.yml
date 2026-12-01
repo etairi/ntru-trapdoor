@@ -23,6 +23,7 @@ jobs:
       - run: cargo clippy --locked --all-targets -- -D warnings
       - run: cargo clippy --locked --all-targets --features simd,parallel -- -D warnings
       - run: cargo clippy --locked --all-targets --features constant-time,simd,parallel -- -D warnings
+      - run: cargo clippy --locked --all-targets --features ctgrind,simd,parallel -- -D warnings
       - run: cargo clippy --locked --all-targets --no-default-features -- -D warnings
       - run: cargo doc --locked --no-deps
         env:
@@ -49,6 +50,24 @@ jobs:
       # outputs again.
       - run: cargo test --locked --features constant-time
       - run: cargo test --locked --no-default-features
+  ctgrind:
+    # Memcheck's constant-time check (tests/ctgrind.rs, feature `ctgrind`): key generation at
+    # both parameter sets, the decoding and expansion of a key and SampPre at Params::PCS, with
+    # the seeds and the key marked secret. The crate marks what is revealed by design
+    # (src/ctgrind.rs), so that any report fails the job. Valgrind runs neither AVX-512 nor the
+    # macOS and Windows targets.
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, ubuntu-24.04-arm]
+        features: [ctgrind, 'ctgrind,simd']
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - run: sudo apt-get update && sudo apt-get install -y valgrind
+      - run: tools/ctgrind.sh ${{ matrix.features }}
   ignored:
     # The twelve long tests (statistics, many keys, the long fn-dsa parity run), about 95 s
     # in all on an Apple M4. They run on every push rather than nightly.
