@@ -434,6 +434,7 @@ fn ortho_norm_degree_two_exact() {
 #[test]
 #[ignore]
 fn profile_ntru_solve_phases() {
+    use super::bignum::Big;
     use super::solve::babai_reduce;
     use super::xgcd::xgcd;
     use std::time::Instant;
@@ -448,23 +449,23 @@ fn profile_ntru_solve_phases() {
             super::sample_fg(&p, &mut r, &mut f);
             super::sample_fg(&p, &mut r, &mut g);
             let t0 = Instant::now();
-            let mut fs: Vec<Vec<BigInt>> = vec![f.iter().map(|&x| BigInt::from(x)).collect()];
-            let mut gs: Vec<Vec<BigInt>> = vec![g.iter().map(|&x| BigInt::from(x)).collect()];
+            let mut fs = vec![flat::Flat::from_i16(&f)];
+            let mut gs = vec![flat::Flat::from_i16(&g)];
             for k in 0..logn {
-                let nf = bigpoly::field_norm(&fs[k]);
-                let ng = bigpoly::field_norm(&gs[k]);
+                let nf = flat::field_norm(&fs[k]);
+                let ng = flat::field_norm(&gs[k]);
                 fs.push(nf);
                 gs.push(ng);
             }
             let t_tower = t0.elapsed();
             let t1 = Instant::now();
-            let (d, u, v) = xgcd(&fs[logn][0], &gs[logn][0]);
+            let (d, u, v) = xgcd(&fs[logn].coeff_big(0), &gs[logn].coeff_big(0));
             let t_xgcd = t1.elapsed();
             if !d.is_one() {
                 continue;
             }
-            let qb = BigInt::from(p.q);
-            let (fl, gl) = (-(v * &qb), u * &qb);
+            let qb = Big::from_u64(u64::from(p.q));
+            let (fl, gl) = (Big::mul(&v, &qb).negated(), Big::mul(&u, &qb));
             let l = (fl.bits().max(gl.bits()) / 64 + 2) as usize;
             let mut big_f = flat::Flat::from_big(&[fl], l);
             let mut big_g = flat::Flat::from_big(&[gl], l);
@@ -534,7 +535,7 @@ fn profile_ntru_solve_loop() {
 #[test]
 fn babai_flat_matches_reference() {
     use super::solve::{babai_reduce, babai_reduce_reference};
-    use super::xgcd::xgcd;
+    use super::xgcd::reference::xgcd;
     let mut compared = 0;
     for (p, keys) in [(Params::PCS, 3), (Params::FALCON_1024, 2)] {
         let mut r = Mix(61);
@@ -563,21 +564,25 @@ fn babai_flat_matches_reference() {
                 // The flat lift equals the BigInt lift.
                 let l =
                     (big_f.iter().chain(&big_g).map(|x| x.bits()).max().unwrap() / 64 + 2) as usize;
+                let (fk, gk) = (
+                    flat::Flat::from_num_auto(&fs[k]),
+                    flat::Flat::from_num_auto(&gs[k]),
+                );
                 let (ff, fg) = flat::lift(
-                    &flat::Flat::from_big(&big_f, l),
-                    &flat::Flat::from_big(&big_g, l),
-                    &fs[k],
-                    &gs[k],
+                    &flat::Flat::from_num(&big_f, l),
+                    &flat::Flat::from_num(&big_g, l),
+                    &fk,
+                    &gk,
                     160,
                 );
                 assert_eq!(
-                    (ff.to_big(), fg.to_big()),
+                    (ff.to_num(), fg.to_num()),
                     (lf.clone(), lg.clone()),
                     "lift depth {k}"
                 );
                 let (mut a, mut b) = (ff, fg);
-                babai_reduce(&fs[k], &gs[k], &mut a, &mut b);
-                let (a, b) = (a.to_big(), b.to_big());
+                babai_reduce(&fk, &gk, &mut a, &mut b);
+                let (a, b) = (a.to_num(), b.to_num());
                 let (mut ra, mut rb) = (lf, lg);
                 babai_reduce_reference(&fs[k], &gs[k], &mut ra, &mut rb);
                 assert_eq!((&a, &b), (&ra, &rb), "{} depth {k}", p.name);
@@ -608,11 +613,16 @@ fn babai_flat_matches_reference() {
             let (big_f, big_g) = (rnd(&mut r, bbig), rnd(&mut r, bbig));
             let l = (bbig / 64 + 2) as usize;
             let (mut a, mut b) = (
-                flat::Flat::from_big(&big_f, l),
-                flat::Flat::from_big(&big_g, l),
+                flat::Flat::from_num(&big_f, l),
+                flat::Flat::from_num(&big_g, l),
             );
-            babai_reduce(&f, &g, &mut a, &mut b);
-            let (a, b) = (a.to_big(), b.to_big());
+            babai_reduce(
+                &flat::Flat::from_num_auto(&f),
+                &flat::Flat::from_num_auto(&g),
+                &mut a,
+                &mut b,
+            );
+            let (a, b) = (a.to_num(), b.to_num());
             let (mut ra, mut rb) = (big_f, big_g);
             babai_reduce_reference(&f, &g, &mut ra, &mut rb);
             assert_eq!((&a, &b), (&ra, &rb), "toy logn {logn} bits {bf} {bbig}");
@@ -620,6 +630,76 @@ fn babai_flat_matches_reference() {
         }
     }
     assert!(compared > 60);
+}
+
+/// The solver returns what the num-bigint solver of 0.2.1 returned (`ntru_solve_reference`):
+/// on the candidates of key generation at both presets, solvable or not, and on random
+/// polynomials of every degree from 2 to 1024, with coefficients of several widths and several
+/// moduli. `NTRU_TRAPDOOR_LONG=1` and `--ignored ntru_solve_matches_reference_long` run more.
+#[test]
+fn ntru_solve_matches_reference() {
+    let compared = compare_solvers(0, 3);
+    assert!(compared > 50, "{compared} candidates");
+}
+
+#[test]
+#[ignore]
+fn ntru_solve_matches_reference_long() {
+    if std::env::var("NTRU_TRAPDOOR_LONG").is_err() {
+        return;
+    }
+    let rounds: u64 = std::env::var("ROUNDS")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(200);
+    let compared = compare_solvers(1000, rounds);
+    eprintln!("{compared} candidates, the same solutions");
+}
+
+/// Compares the two solvers on `rounds` rounds of candidates from `start` on, and returns how
+/// many it compared.
+fn compare_solvers(start: u64, rounds: u64) -> u32 {
+    use super::solve::ntru_solve_reference;
+    let mut compared = 0;
+    for round in start..start + rounds {
+        // Candidates of key generation, before any check: many have no solution.
+        for p in [Params::PCS, Params::FALCON_1024] {
+            let mut r = Mix(0x5eed ^ round);
+            let n = p.n();
+            let (mut f, mut g) = (vec![0i16; n], vec![0i16; n]);
+            for _ in 0..3 {
+                super::sample_fg(&p, &mut r, &mut f);
+                super::sample_fg(&p, &mut r, &mut g);
+                assert_eq!(
+                    ntru_solve(p.q, &f, &g),
+                    ntru_solve_reference(p.q, &f, &g),
+                    "{} round {round}",
+                    p.name
+                );
+                compared += 1;
+            }
+        }
+        // Random polynomials: every degree, several widths and moduli.
+        let mut r = Mix(0xfeed ^ round);
+        for logn in 1..=10u32 {
+            let n = 1usize << logn;
+            for &(bound, q) in &[(2i16, 12289u32), (40, 1_048_573), (300, 65537), (3, 7)] {
+                let draw = |r: &mut Mix| -> Vec<i16> {
+                    (0..n)
+                        .map(|_| (r.word() % (2 * bound as u64 + 1)) as i16 - bound)
+                        .collect()
+                };
+                let (f, g) = (draw(&mut r), draw(&mut r));
+                assert_eq!(
+                    ntru_solve(q, &f, &g),
+                    ntru_solve_reference(q, &f, &g),
+                    "n {n} bound {bound} q {q} round {round}"
+                );
+                compared += 1;
+            }
+        }
+    }
+    compared
 }
 
 /// Component timings of one accepted PCS candidate (run with `--ignored --nocapture`).
@@ -720,18 +800,28 @@ fn profile_xgcd_against_num_integer() {
     super::sample_fg(&p, &mut r, &mut f);
     super::sample_fg(&p, &mut r, &mut g);
     let (a, b) = (resultant(&f), resultant(&g));
+    let (ba, bb) = (
+        super::bignum::tests_support::from_num(&a),
+        super::bignum::tests_support::from_num(&b),
+    );
     let t = Instant::now();
     let reps = 20;
     for _ in 0..reps {
-        std::hint::black_box(super::xgcd::xgcd(&a, &b));
+        std::hint::black_box(super::xgcd::xgcd(&ba, &bb));
     }
     let lehmer = t.elapsed() / reps;
     let t = Instant::now();
+    for _ in 0..reps {
+        std::hint::black_box(super::xgcd::reference::xgcd(&a, &b));
+    }
+    let lehmer_num = t.elapsed() / reps;
+    let t = Instant::now();
     let e = a.extended_gcd(&b);
     let generic = t.elapsed();
-    let (d, u, v) = super::xgcd::xgcd(&a, &b);
+    let (d, u, v) = super::xgcd::reference::xgcd(&a, &b);
     assert_eq!(d, e.gcd);
     assert_eq!(&u * &a + &v * &b, d);
+    eprintln!("Lehmer on wiped limbs {lehmer:?}, on num-bigint {lehmer_num:?}");
     eprintln!(
         "resultants of {} and {} bits: Lehmer {lehmer:?}, num-integer extended_gcd {generic:?}",
         a.bits(),

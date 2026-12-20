@@ -42,10 +42,33 @@ pub(crate) fn sample_fg<P: Prng>(params: &Params, prng: &mut P, out: &mut [i16])
         table.len() <= i16::MAX as usize,
         "sample_fg: table too long for i16"
     );
-    let tops = Tops::new(table);
+    // The top bits of the table on the stack, where both presets keep them (at most
+    // `TOPS_ON_STACK`), and on the heap for a longer table. The entries are public.
+    let count = table.iter().take_while(|&&e| (e >> 65) != 0).count();
+    let mut stack = [0u64; TOPS_ON_STACK];
+    let mut heap = crate::wipe::Secret::new(Vec::new());
+    let nonzero: &mut [u64] = if count <= TOPS_ON_STACK {
+        &mut stack[..count]
+    } else {
+        heap.resize(count, 0);
+        &mut heap[..]
+    };
+    for (t, &e) in nonzero.iter_mut().zip(table) {
+        *t = (e >> 65) as u64;
+    }
+    let tops = Tops {
+        nonzero,
+        has_zero: count < table.len(),
+    };
+    sample_fg_with(table, &tops, prng, out);
+}
+
+/// The draws of [`sample_fg`], with the top bits of the table computed.
+#[inline]
+fn sample_fg_with<P: Prng>(table: &[u128], tops: &Tops<'_>, prng: &mut P, out: &mut [i16]) {
     for x in out.iter_mut() {
         *x = loop {
-            let (k, b) = draw_half_with(table, &tops, prng);
+            let (k, b) = draw_half_with(table, tops, prng);
             if cfg!(feature = "constant-time") {
                 // -K for b = 0, K for b = 1 (a conditional negation by a mask), drawn again for
                 // b = 1 and K = 0: the only branch is on that event.
@@ -67,39 +90,63 @@ pub(crate) fn sample_fg<P: Prng>(params: &Params, prng: &mut P, out: &mut [i16])
     }
 }
 
+/// [`sample_fg`] at a preset's table named as a static, the top bits on the stack, for the probes
+/// of side-channel-toolkit's assembly checker (`--cfg ntru_trapdoor_asmcheck`): the checker reads
+/// a static as public data, but not the pointer that `Params` holds, which the loader relocates,
+/// and it reports the allocation of the path for long tables, which the presets never take.
+#[cfg(ntru_trapdoor_asmcheck)]
+pub(crate) fn sample_fg_static<P: Prng, const N: usize>(
+    table: &'static [u128; N],
+    prng: &mut P,
+    out: &mut [i16],
+) {
+    let count = table.iter().take_while(|&&e| (e >> 65) != 0).count();
+    let mut stack = [0u64; TOPS_ON_STACK];
+    let nonzero = &mut stack[..count.min(TOPS_ON_STACK)];
+    for (t, &e) in nonzero.iter_mut().zip(table) {
+        *t = (e >> 65) as u64;
+    }
+    let tops = Tops {
+        nonzero,
+        has_zero: count < N,
+    };
+    sample_fg_with(table, &tops, prng, out);
+}
+
 /// The top 63 bits $`H_j=\lfloor T_j/2^{65}\rfloor`$ of the entries where they are nonzero (a
 /// prefix of the table, which is non-increasing), and whether some entry has $`H_j=0`$. An
 /// entry with $`H_j=0`$ never counts in $`K_H`$ and ties only with $`H=0`$ (the construction of
 /// `scan_top` in `crate::sampler`), so the scan covers the nonzero ones: 240 of the 348 entries
 /// at `Params::PCS`, 26 of 38 at `Params::FALCON_1024`.
-struct Tops {
-    nonzero: Vec<u64>,
+struct Tops<'a> {
+    nonzero: &'a [u64],
     has_zero: bool,
 }
 
-impl Tops {
-    fn new(table: &[u128]) -> Tops {
-        let nonzero: Vec<u64> = table
-            .iter()
-            .map(|&e| (e >> 65) as u64)
-            .take_while(|&t| t != 0)
-            .collect();
-        let has_zero = nonzero.len() < table.len();
-        Tops { nonzero, has_zero }
-    }
-}
+/// The nonzero top bits that [`sample_fg`] keeps on the stack: 240 at `Params::PCS` and 26 at
+/// `Params::FALCON_1024`.
+const TOPS_ON_STACK: usize = 256;
 
 /// One lazy draw of $`(K,b)`$ (module documentation). `table` is non-increasing, as
 /// [`Params::validate`] requires, so both predicates below are true on a prefix: the count of
 /// the entries above a value is the length of that prefix.
 #[cfg(test)]
 pub(super) fn draw_half<P: Prng>(table: &[u128], prng: &mut P) -> (i16, u64) {
-    draw_half_with(table, &Tops::new(table), prng)
+    let nonzero: Vec<u64> = table
+        .iter()
+        .map(|&e| (e >> 65) as u64)
+        .take_while(|&t| t != 0)
+        .collect();
+    let tops = Tops {
+        has_zero: nonzero.len() < table.len(),
+        nonzero: &nonzero,
+    };
+    draw_half_with(table, &tops, prng)
 }
 
 /// [`draw_half`] with the top bits of the table computed once.
 #[inline]
-fn draw_half_with<P: Prng>(table: &[u128], tops: &Tops, prng: &mut P) -> (i16, u64) {
+fn draw_half_with<P: Prng>(table: &[u128], tops: &Tops<'_>, prng: &mut P) -> (i16, u64) {
     let w = prng.next_u64();
     let b = w & 1;
     let h = w >> 1;
@@ -127,7 +174,7 @@ fn draw_half_with<P: Prng>(table: &[u128], tops: &Tops, prng: &mut P) -> (i16, u
 /// without a branch: $`\#\{j:H\le H_j\}`$ exceeds $`K_H`$ by the number of entries equal to
 /// $`H`$, and the entries with $`H_j=0`$ tie with $`H=0`$ only.
 #[inline]
-fn top_count_scan(tops: &Tops, h: u64) -> (usize, bool) {
+fn top_count_scan(tops: &Tops<'_>, h: u64) -> (usize, bool) {
     let (mut lt, mut le) = (0usize, 0usize);
     for &t in tops.nonzero.iter() {
         lt += (h < t) as usize;
@@ -182,10 +229,20 @@ mod tests {
                 hs.push((x >> 1) >> (x % 63));
                 vs.push(((x as u128) << 64 | x.rotate_left(17) as u128) >> (x % 128));
             }
+            let nonzero: Vec<u64> = table
+                .iter()
+                .map(|&e| (e >> 65) as u64)
+                .take_while(|&t| t != 0)
+                .collect();
+            let tops = Tops {
+                has_zero: nonzero.len() < table.len(),
+                nonzero: &nonzero,
+            };
+            assert!(nonzero.len() <= TOPS_ON_STACK);
             for &h in &hs {
                 let h = h & ((1 << 63) - 1);
                 assert_eq!(
-                    top_count_scan(&Tops::new(table), h),
+                    top_count_scan(&tops, h),
                     top_count_search(table, h),
                     "h {h:#x}"
                 );

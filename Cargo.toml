@@ -1,6 +1,6 @@
 [package]
 name = "ntru-trapdoor"
-version = "0.2.1"
+version = "0.2.2"
 edition = "2024"
 # The MSRV of the PCS, Jali and the OpenVTC workspace, the intended consumers.
 rust-version = "1.95"
@@ -20,48 +20,43 @@ rustdoc-args = ["--html-in-header", "docs/katex-header.html"]
 [lib]
 name = "ntru_trapdoor"
 
-# Every dependency is justified in the design notes (design.md section 6). Pinned in Cargo.lock.
+# The comment above each dependency says why the crate needs it. Pinned in Cargo.lock.
 [dependencies]
 # Wipes the secret key (f, g, F, G), the expanded key (ffLDL tree, FFT basis), PRNG states,
 # secret-key encodings and scratch buffers on drop. Same version as the PCS and Jali (1.9). No
 # derive feature: every Zeroize impl is written by hand (slice wipes, about ten times cheaper
 # than the derived ones on Vec fields), which keeps syn and quote out of the build.
 zeroize = "1.9"
-# Stage-1 NTRUSolve (keygen only): the big-integer field-norm tower, the extended gcd of the
-# two resultants (about 9,650 bits at the PCS set), Kronecker products and Babai reduction.
-# 0.4.8 is the version already in the PCS Cargo.lock.
-num-bigint = "0.4.8"
-# `Integer::extended_gcd` for BigInt, and the Zero/One/Signed/ToPrimitive traits.
-num-integer = "0.1.47"
-num-traits = "0.2.19"
 # Optional, for the `parallel` feature only (off by default): `samp_pre_batch` runs its calls on
 # rayon's thread pool, with the same outputs as without the feature.
 rayon = { version = "1.3", optional = true }
 # Arm's data-independent timing (DIT) around SampPre, the expansion and the checks of a secret
 # key, with the feature `constant-time`: a guard that sets it where the processor has it and
-# restores it after.
-side-channel-toolkit = { version = "0.1", optional = true, default-features = false, features = ["std"] }
+# restores it after. 0.2.6, the latest release: its `dit` and `ctgrind` are those of 0.1, and its
+# minimum Rust version is this crate's.
+side-channel-toolkit = { version = "0.2.6", optional = true, default-features = false, features = ["std"] }
 
 [features]
 default = ["zeroize"]
 # Off by default, since it costs time: turn it on wherever someone who must not learn the key
-# may time SampPre or the handling of a secret key (README). The measures against timing side
-# channels that cost time: the base draw's test for a tie from the same fixed-length sums as its
-# count, the constant-time comparison of preimages, the full-table scan of the sampler of f and
-# g, the CRT's mask hidden from the compiler, NTRUSolve on integers of a fixed number of words
-# and division and square root by integer arithmetic in key generation and the expansion, and
-# Arm's DIT around SampPre, key generation, the expansion and the checks of a secret key. Without it these are faster and run in variable time, with the
-# same outputs. The measures that cost nothing stay: the floor and rounding of SampPre without
-# library calls, its Bernoulli estimate without a branch, and the reductions modulo q without a
-# division (docs/security.md, "Side channels").
+# may time SampPre or the handling of a secret key (README). It makes the computations on secrets
+# constant time: the base draw's test for a tie from the same fixed-length sums as its count, the
+# constant-time comparison of preimages, the full-table scan of the sampler of f and g, the CRT's
+# mask hidden from the compiler, NTRUSolve on integers of a fixed number of words and division
+# and square root by integer arithmetic in key generation and the expansion, and Arm's DIT around
+# SampPre, key generation, the expansion and the checks of a secret key. Without it the crate
+# runs in variable time, faster and with the same outputs, and claims nothing about timing
+# attacks: what remains is the security of the construction and, with `zeroize`, the wiping of
+# secrets (docs/security.md, "Side channels").
 constant-time = ["dep:side-channel-toolkit"]
 # Memcheck's constant-time check (`tests/ctgrind.rs`, run under Valgrind; CI runs it): Valgrind
 # client requests that mark what is revealed by design as defined (`src/ctgrind.rs`). Implies
 # `constant-time`. Without Valgrind the requests do nothing.
 ctgrind = ["constant-time", "side-channel-toolkit/ctgrind"]
 # The wiping of secrets that happens by itself: on drop (secret keys, expanded keys, PRNG states,
-# preimages) and of the scratch buffers of an operation. Explicit calls of `Zeroize::zeroize` and
-# the `Zeroizing` buffers that the API returns wipe either way.
+# preimages) and of the scratch buffers of an operation, NTRUSolve's among them, with or without
+# `constant-time` (`tests/heap_wipe.rs` checks every block that these operations free). Explicit
+# calls of `Zeroize::zeroize` and the `Zeroizing` buffers that the API returns wipe either way.
 zeroize = []
 parallel = ["dep:rayon"]
 # SIMD kernels chosen at run time on processors that have the instructions, with the same
@@ -84,8 +79,18 @@ fn-dsa = "=0.4.0"
 fn-dsa-comm = "=0.4.0"
 # Known-answer vectors written in hex in the tests.
 hex = "0.4.3"
+# TEST ONLY: the oracles of the big-integer NTRUSolve. Up to 0.2.1 the solver itself ran on
+# num-bigint, which cannot wipe its buffers. Its arithmetic (`keygen::bigpoly`, the gcd of
+# `keygen::xgcd::reference`, `keygen::solve::ntru_solve_reference`) stays for the tests, which
+# check that the solver on wiped buffers returns the same solutions.
+num-bigint = "0.4.8"
+num-integer = "0.1.47"
+num-traits = "0.2.19"
 # The unit tests of the RNS solver ported from fn-dsa-kgen hash their outputs with SHA-256.
 sha2 = "0.10"
+# The timing screen (`examples/timing_screen.rs`): dudect's test of side-channel-toolkit. Without
+# its default features, which would turn on its own wiping in every test build.
+side-channel-toolkit = { version = "0.2.6", default-features = false, features = ["timing"] }
 
 [[bench]]
 name = "sign"
@@ -99,7 +104,30 @@ harness = false
 name = "e2e"
 harness = false
 
+# Whether the operations on secrets leave them in freed memory: a global allocator of its own
+# that reads every block it frees, in a program with one thread (see the file).
+[[test]]
+name = "heap_wipe"
+harness = false
+
+# Kernels on secrets for side-channel-toolkit's assembly checker `ct-asmcheck`, which reads
+# Apple's builds too (see the file).
+[[example]]
+name = "asmcheck_probes"
+crate-type = ["cdylib"]
+required-features = ["ctgrind"]
+
+# A timing screen of the computations on secrets of the feature `constant-time` (see the file).
+[[example]]
+name = "timing_screen"
+required-features = ["constant-time"]
+
 # `unsafe_code` is forbidden in src/lib.rs, except in the module of the `simd` feature.
+
+[lints.rust]
+# `--cfg ntru_trapdoor_asmcheck` adds the module of kernels for the assembly checker
+# (`examples/asmcheck_probes.rs`).
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(ntru_trapdoor_asmcheck)"] }
 
 # Statistical tests draw 10^7 samples and more: optimise test builds.
 [profile.test]

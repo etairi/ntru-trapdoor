@@ -197,7 +197,10 @@ all with the same outputs as the faster code they replace:
   below). On an Apple M4 a solve takes 45 ms against 5 ms at `Params::PCS` and 20 ms against
   3 ms at `Params::FALCON_1024` [measured, medians over 50 keys, load 4 to 5], and `trapgen`
   at `Params::PCS` takes 66 to 68 ms against 5.9 ms, and at `Params::FALCON_1024` 29 to
-  30 ms against 4.1 to 5.3 ms [criterion medians of two interleaved rounds, load 4 to 11].
+  30 ms against 4.1 to 5.3 ms [criterion medians of two interleaved rounds, load 4 to 11]. In
+  0.2.2, whose big-integer solver is faster and whose constant-time solver wipes more, 64 ms
+  against 5.4 ms and 28.7 ms against 3.9 ms [criterion medians, rounds alternated with 0.2.1,
+  2026-12-20: the constant-time key generation of 0.2.1 took 63.5 ms and 28.4 ms].
 - division and square root by integer arithmetic (`src/ctf64.rs`, from fn-dsa-sign's emulated
   floating point), with the processor's results bit for bit, where they apply to the key: the
   second Gram–Schmidt norm of a candidate and the ffLDL tree of `ExpandedKey::new`. These are
@@ -205,9 +208,13 @@ all with the same outputs as the faster code they replace:
   On an Apple M4 they make `ExpandedKey::new` about 10 times slower, 520 to 630 µs against 52
   to 55 µs at both parameter sets [the same runs]. A key is expanded once.
 
-Without the feature these run faster and in variable time. The measures that cost nothing stay:
-the floors and roundings without library calls, the masked estimate of the Bernoulli test and
-the reductions without a division.
+Without the feature these run faster and in variable time, and the crate claims nothing about
+timing attacks. What remains then is the security of the construction, whose arguments assume
+an attacker who sees the outputs and nothing of how they were computed, and, with the feature
+`zeroize`, the wiping of secrets ("Wiping" below). Some code without a branch on secrets runs in
+every build, because it costs nothing (the floors and roundings without library calls, the
+masked estimate of the Bernoulli test, the reductions without a division), but without the
+feature no check covers it and no claim rests on it.
 
 ### Key generation
 
@@ -281,9 +288,9 @@ in range, whether coefficients are in range and whether a factor is ternary, whi
 `mul_ternary` reveals as documented, and the preimages that SampPre returns and the public keys),
 so that the check passes only with no report
 at all. It passes, with and without
-`simd`, on an AMD EPYC (x86-64, rustc 1.100.0, 2026-11-30) and in CI on x86-64 and AArch64
-Linux (2026-12-01). The first runs found branches where the source has none, fixed with the same
-outputs:
+`simd`, on an AMD EPYC (x86-64, rustc 1.100.0, 2026-11-30, and again for 0.2.2 on 2026-12-20) and
+in CI on x86-64 and AArch64 Linux (2026-12-01). The first runs found branches where the source
+has none, fixed with the same outputs:
 - in the new NTRUSolve, before any release: fn-dsa-kgen's signed normalization of CRT values
   (`zint_norm_zero`), which the compiler left by a branch once the comparison was decided and
   whose conditional subtraction it chose by a branch, and the clamps of exponents, compiled to
@@ -302,21 +309,122 @@ outputs:
   saturated value did, and the checks run over every coefficient with masks and reveal only their
   verdict.
 
-Valgrind runs neither AVX-512 code nor the macOS and Windows targets, which this check does not
-cover, and it checks the code that one compiler produced.
+Valgrind runs on neither macOS nor Windows. Since 0.2.2 the check also runs on builds for Apple's
+processors, on arm64 Linux: compiled for the M1, the processor of rustc's target for macOS on Apple
+silicon, and for the M4, with frame pointers as on macOS (CI job `ctgrind-apple`). The compiler
+chooses its instructions, a branch or a selection among them, by the processor's model, which such a
+build shares with a macOS build, though not the conventions of the operating system (calls, the
+register x18): close to the code of a macOS build, not the same code. Three features of those
+processors are off there, which only choose instructions that Valgrind 3.22 cannot decode and that
+the computations on secrets do not use: `dit` (with it, the guard of side-channel-toolkit reads the
+DIT register directly, and without it detects DIT at run time, which Valgrind reports absent) and
+`rcpc` and `rcpc2` (the acquire loads of the standard library's atomics). It passes for both
+processors, with and without `simd`, in Docker on an Apple M4 (rustc 1.100.1, Valgrind 3.22.0,
+2026-12-20), where a branch on a marked secret, planted in a program built the same way, is reported
+in the function that has it. What the macOS build itself compiles, the assembly checker reads
+(below). Valgrind runs no AVX-512 code either, and it checks the code that one compiler produced.
+
+### Checked in the compiled code
+
+side-channel-toolkit's assembly checker (`ct-asmcheck`) reads the machine code of a build for the
+conditional branches, the memory addresses and the divisions that depend on secrets, on every path
+of the code and not only the paths that a run takes, and also in macOS builds, where Valgrind does
+not run. It cannot follow memory away from the stack, which it takes for secret as a whole, so it
+reads kernels rather than whole operations: `examples/asmcheck_probes.rs` calls the leaf sampler of
+SampPre at `Params::PCS` (its base draw, its Bernoulli test and their loop), the sampler of `f` and
+`g` with its scan of the table, the FFT and its inverse, Keccak, and the division and square root of
+key generation and the expansion, each on secrets that it reads through pointers, and, with `simd`,
+the Keccak kernels for Apple's SHA3 instructions, which only Apple's targets build and which
+Memcheck therefore never runs. The leaf sampler at `Params::FALCON_1024`, whose Bernoulli test is
+fn-dsa's lazy one, serves as the control: the checker must report it. CI runs the check on macOS,
+x86-64 Linux and arm64 Linux. On 2026-12-20 every probe was as expected on an Apple M4 (macOS 27.2,
+rustc 1.100.1, side-channel-toolkit 0.2.6), with and without `simd`, on arm64 Linux (Docker on that
+M4) and on x86-64 Linux (an AMD EPYC, rustc 1.100.0), the control with 24 findings on AArch64 and 30
+on x86-64. What the probes leave out, and why, the file says: the crate's PRNG is replaced by one of
+the probes', since the absorption of its seed stores at a position that the checker cannot bound,
+after which it takes the whole stack for secret, and the sampler of `f` and `g` is probed at
+`Params::FALCON_1024` only, since the same code compiled for the longer table of `Params::PCS` had
+findings in its vectorized loops for which no cause was found in the source, and which Memcheck,
+running that code in key generation, does not confirm.
+
+### Measured timing
+
+`examples/timing_screen.rs` times the operations on secrets with the feature `constant-time` by
+dudect's test, through side-channel-toolkit's `timing`: the decoding and checks of a secret key,
+its expansion (with the decoding), SampPre (with both), the work of key generation on a candidate
+that passes (`trapgen_from_fg`), a product by a secret ternary polynomial and the comparison of
+two preimages. Each runs three tests of two classes in a random order: a fixed key against keys
+drawn at random, the fixed key against a second fixed key, and the fixed key against itself (the
+control). The second test is there because on an Apple M4 a load takes a time that depends on
+whether its value repeats from one call to the next, which a fixed class makes it do and a random
+one does not. The big-integer NTRUSolve, documented as variable time, must flag against random
+keys: it shows that the test sees a leak where there is one. A test whose verdict is not the
+expected one runs again with another seed in a new process, and only a repeat that agrees counts.
+The inputs are arrays that the test holds, and an operation builds what it needs from them. Held
+in vectors, preimages made the control of the comparison flag on the M4 (|t| up to 50), because
+the test keeps the input that it allocated first or second depending on its class, so that where
+the input lay depended on the class.
+
+On 2026-12-20 every test behaved as expected on two machines, and none needed a repeat. On an
+Apple M4 with DIT set (macOS 27.2, rustc 1.100.1, side-channel-toolkit 0.2.6, desktop
+applications running, load 3 to 7), the largest |t| of the 24 tests of the clean targets was 3.31,
+and 22 of them would have found a difference of 0.1 % to 1.2 % of a call: 73 ns of 71 µs for the
+decoding, 0.8 µs of 0.84 ms for SampPre with the decoding and expansion of its key, 0.12 to
+0.23 ms of 45 ms for key generation at `Params::PCS`. Two controls measured less precisely,
+4.5 % and 5.1 %. The big-integer NTRUSolve flagged at |t| 53.8 against random keys, and its
+control did not. On an AMD EPYC (Zen 3) virtual machine, pinned to a core that other programs
+left idle while they loaded the other 127 (load average about 125), the largest |t| was 2.67, the
+tests would have found differences of 0.03 % to 3.4 % of a call, and the big-integer NTRUSolve
+flagged at |t| 62.1. The random keys were drawn from 32 keys of each parameter set, with
+10,000 measurements for key generation and 50,000 or 100,000 for the others.
+
+The screen shows the time of these operations on these machines, with these inputs, down to the
+smallest difference that each report gives. A difference below it, one that only other inputs
+cause, one on another processor, or one that the processor hides in its own state (a cache, a
+predictor) and another program could see, it does not show. Memcheck and the assembly checker
+cover the paths and the instructions, this the time.
 
 ## Wiping
 
-Secret keys, expanded keys, PRNG states, preimages and the scratch buffers that hold the trapdoor
-are wiped on drop, and so are the Keccak states and seeds of `samp_pre_batch` and the
-polynomials that `SecretKey::from_parts` refuses, with the feature `zeroize` (on by default).
-Explicit calls of `Zeroize::zeroize` and the `Zeroizing` buffer of `SecretKey::to_bytes` wipe
-with or without it. With the feature `constant-time`, NTRUSolve's intermediates are buffers of
-fixed size, wiped with the feature `zeroize`. Without it, the big-integer NTRUSolve's are not
-wiped: `num-bigint` cannot wipe its buffers, and the crate's own limb buffers
-(`keygen::flat::Flat`) and the `f64` buffers of its Babai reduction are left as well, since
-wiping them would cost about 5 % of key generation and still leave the big integers.
-Copies on the stack, which no type owns, are not wiped either.
+With the feature `zeroize` (on by default) the crate wipes what it computed from a secret before
+it frees it: secret keys, expanded keys, PRNG states and preimages on drop, the polynomials that
+`SecretKey::from_parts` refuses, and the scratch buffers of every operation, NTRUSolve's
+included, with or without the feature `constant-time`. Explicit calls of `Zeroize::zeroize` and
+the `Zeroizing` buffer of `SecretKey::to_bytes` wipe with or without it.
+
+`tests/heap_wipe.rs` checks this. A global allocator reads every block that the program frees
+during key generation, the encoding, decoding, checks and expansion of a secret key, SampPre,
+`samp_pre_batch`, the big-integer NTRUSolve and a product by a secret ternary polynomial, at
+both parameter sets, and the test fails if one holds a nonzero byte. That includes the blocks
+that a growing vector frees when it moves, and the blocks of the vectors that hold other vectors,
+whose pointers and lengths the crate zeroes too, so that the test can ask for zeros alone. The
+one value that may be freed as it is, public, is the encoding of SampPre's target, which SampPre
+hashes into its seed. With the default features, `simd`, `constant-time` and `parallel`, in six
+combinations, every block is zero, on an Apple M4 and on an AMD EPYC (x86-64), and CI runs the
+test in each combination of features that it tests. Without the feature the same test finds data
+in thousands of blocks per key generation, which shows that it sees what it looks for.
+
+Up to 0.2.1 the big-integer NTRUSolve, which key generation uses without the feature
+`constant-time`, ran on num-bigint, which cannot wipe its buffers: every field norm, resultant,
+Bézout coefficient, product and partial solution of a key stayed in freed memory, and so did the
+crate's own limb buffers and the `f64` buffers of its Babai reduction. Since 0.2.2 it runs on the
+crate's own big integers (`keygen::bignum`, schoolbook and Karatsuba products and long division),
+whose buffers are allocated at their final length, so that no reallocation leaves a copy, and are
+wiped when dropped. It returns the solutions of 0.2.1: key generation gave the keys of 0.2.1 on
+240,400 keys of the two parameter sets, and the solver its solutions on 1.2 million random pairs
+of every degree from 2 to 1024, solvable or not, on an Apple M4 and an AMD EPYC, and the unit
+tests compare it with the num-bigint solver, which they keep. The heap test also found buffers
+that 0.2.1 left in freed memory where its documentation said otherwise, all wiped now:
+- In the constant-time NTRUSolve, the powers of its secret scale in every approximation of
+  `(F, G)`, the scratch of its CRT, a copy of `q v` that a growing vector freed, and the solution
+  of a candidate that fails.
+- In key generation, the public key of a candidate that a later check rejects.
+- In `samp_pre_batch` with the feature `simd`, the PRNGs of a group, which the calls moved out of
+  their vector, leaving a copy of each Keccak state in its buffer.
+
+What no test sees and the crate does not wipe: copies on the stack and in registers, which no
+type owns, and the memory that a caller owns, such as the vector of the results of
+`samp_pre_batch`, whose preimages wipe themselves when dropped.
 
 ## Input validation
 

@@ -123,18 +123,40 @@ pub fn samp_pre_batch(
         } else {
             1 << per_thread.ilog2()
         };
-        items
+        let mut groups: Vec<Vec<Result<Preimage, Error>>> = items
             .par_chunks(group)
-            .flat_map_iter(|g| samp_pre_group(ek, g))
-            .collect()
+            .map(|g| samp_pre_group(ek, g))
+            .collect();
+        let out = concat_groups(items.len(), &mut groups);
+        wipe::drop_all(&mut groups);
+        out
     }
     #[cfg(not(feature = "parallel"))]
     {
-        items
-            .chunks(group)
-            .flat_map(|g| samp_pre_group(ek, g))
-            .collect()
+        let mut out = Vec::with_capacity(items.len());
+        for g in items.chunks(group) {
+            let mut results = samp_pre_group(ek, g);
+            out.append(&mut results);
+            wipe::drop_all(&mut results);
+        }
+        out
     }
+}
+
+/// The results of the groups, in order, in a vector allocated at its length: the vector of each
+/// group is emptied into it and its buffer, which keeps a copy of what it held (the vectors of
+/// the preimages, not their coefficients), is zeroed (the feature `zeroize`).
+#[cfg(feature = "parallel")]
+fn concat_groups(
+    len: usize,
+    groups: &mut [Vec<Result<Preimage, Error>>],
+) -> Vec<Result<Preimage, Error>> {
+    let mut out = Vec::with_capacity(len);
+    for results in groups.iter_mut() {
+        out.append(results);
+        wipe::drop_all(results);
+    }
+    out
 }
 
 /// [`samp_pre`] on each call of a group, the seed derivations and the first blocks of the
@@ -160,34 +182,36 @@ fn samp_pre_group(
         .iter()
         .map(|(t, seed)| [SAMP_PRE_LABEL, &ek.key_id, &t.to_bytes(), &seed[..]].concat())
         .collect();
-    let refs: Vec<&[u8]> = msgs.iter().map(|m| m.as_slice()).collect();
+    let mut refs: Vec<&[u8]> = msgs.iter().map(|m| m.as_slice()).collect();
     // The seeds go straight into a buffer wiped on drop (the feature `zeroize`).
     let mut seeds = Secret::new(vec![[0u8; 64]; group.len()]);
     crate::prng::shake256_parallel(&refs, &mut seeds);
-    drop(refs);
+    wipe::drop_all(&mut refs);
     for m in msgs.iter_mut() {
         wipe::slice(m);
     }
+    wipe::drop_all(&mut msgs);
     // The streams of attempt 0, `Shake256Prng::from_parts(&[seed*, &[0]])`.
     let mut inputs: Vec<[u8; 65]> = seeds
         .iter()
         .map(|s| core::array::from_fn(|i| if i < 64 { s[i] } else { 0 }))
         .collect();
-    let refs: Vec<&[u8]> = inputs.iter().map(|m| m.as_slice()).collect();
-    let prngs = crate::prng::squeeze_streams(&refs, presqueeze_blocks(&ek.params));
-    drop(refs);
+    let mut refs: Vec<&[u8]> = inputs.iter().map(|m| m.as_slice()).collect();
+    let mut prngs = crate::prng::squeeze_streams(&refs, presqueeze_blocks(&ek.params));
+    wipe::drop_all(&mut refs);
     for x in inputs.iter_mut() {
         wipe::slice(x);
     }
-    group
+    // The PRNGs are used where they lie and dropped there, which wipes them: moved out of the
+    // vector, each would leave a copy of its Keccak state in its buffer.
+    let out = group
         .iter()
         .zip(seeds.iter())
-        .zip(prngs)
-        .map(|((&(t, _), seed_star), mut prng)| {
-            if let Some(s) = samp_pre_attempt(ek, t, &mut prng) {
+        .zip(prngs.iter_mut())
+        .map(|((&(t, _), seed_star), prng)| {
+            if let Some(s) = samp_pre_attempt(ek, t, prng) {
                 return Ok(s);
             }
-            drop(prng);
             // Attempts 1 and on, as in samp_pre (never observed at `Params::PCS`).
             let attempts = ek.params.samppre_max_attempts.min(256);
             for k in 1..attempts {
@@ -198,7 +222,9 @@ fn samp_pre_group(
             }
             Err(Error::SampPreExhausted)
         })
-        .collect()
+        .collect();
+    wipe::drop_all(&mut prngs);
+    out
 }
 
 /// The PRNG blocks to squeeze ahead for one attempt: about as many as an attempt reads, which

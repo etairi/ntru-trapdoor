@@ -1,18 +1,18 @@
-//! Exact arithmetic on integer polynomials modulo $`x^n+1`$ with big-integer coefficients, for
-//! NTRUSolve: negacyclic products by Kronecker substitution, the field norm and the lift.
+//! The reference of `keygen::flat`'s exact arithmetic, on num-bigint's `BigInt`, for the tests:
+//! negacyclic products by Kronecker substitution, the field norm, the lift and the NTRU
+//! equation. Up to 0.2.1 NTRUSolve ran on these. `flat` now computes the same values in buffers
+//! that are wiped when dropped, and the tests compare the two.
 //!
 //! **Kronecker substitution** (design.md §5.9). A polynomial $`a`$ with $`|a_i|<2^{b_a}`$ is
 //! evaluated at $`2^w`$, $`A=\sum_i a_i2^{wi}`$, as one signed big integer. If
 //! $`w\ge b_a+b_b+\lceil\log_2 n\rceil+2`$, every coefficient of the plain product $`ab`$
 //! satisfies $`|c_i|<2^{w-2}`$, so $`AB=\sum_i c_i2^{wi}`$ determines the $`c_i`$ as balanced
 //! base-$`2^w`$ digits, and the negacyclic fold $`r_i=c_i-c_{i+n}`$ satisfies $`|r_i|<2^{w-1}`$.
-//! One big-integer product (Karatsuba or Toom-3 in num-bigint) replaces $`n^2`$ coefficient
-//! products.
 //!
 //! **Digit extraction** uses an offset: with $`O=\sum_{j<m}2^{w-1}2^{wj}`$, the integer
 //! $`AB+O`$ is non-negative and its $`w`$-bit fields are exactly $`c_j+2^{w-1}\in[1,2^w)`$, with
-//! no carries between fields; so $`c_j`$ is a field minus $`2^{w-1}`$. Fields of at most 127 bits
-//! are read as `u128` (the shallow levels of the solver); wider ones become `BigInt`s.
+//! no carries between fields, so $`c_j`$ is a field minus $`2^{w-1}`$. Fields of at most 127 bits
+//! are read as `u128`, and wider ones become `BigInt`s.
 //!
 //! **Small operands.** When $`n\le16`$ and one operand fits in `i128` (the Babai quotient
 //! $`k`$), the schoolbook product with scalar big-integer multiplications is cheaper than a
@@ -20,7 +20,7 @@
 //! against roughly $`(nL)^{1.585}`$ for Karatsuba, $`L`$ limbs per coefficient].
 //!
 //! New code (not a port); the algorithms are textbook. The field norm and the lift are the
-//! formulas of falcon-rust (src/polynomial.rs:257-309, Szepieniec, MIT) and of the Falcon
+//! formulas of falcon-rust (src/polynomial.rs:257-279, Szepieniec, MIT) and of the Falcon
 //! specification (Alg. 6), evaluated with Kronecker products instead of Karatsuba on
 //! `Polynomial<BigInt>`.
 

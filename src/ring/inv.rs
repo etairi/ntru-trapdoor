@@ -43,6 +43,16 @@ impl Drop for Level {
     }
 }
 
+/// The levels of a descent, allocated at their number and dropped with their buffer zeroed
+/// (the feature `zeroize`), after each level wipes its own residues.
+struct Levels(Vec<Level>);
+
+impl Drop for Levels {
+    fn drop(&mut self) {
+        crate::wipe::drop_all(&mut self.0);
+    }
+}
+
 /// In the NTT domain of size $`h=2^{\mathrm{logh}}\ge2`$: `e <- (e^2 - y o^2) / h`, the input of
 /// the inverse NTT [`NttPrime::intt_n`] (which multiplies by $`h`$). Output $`2i`$ is evaluated at
 /// $`\zeta_i`$ and output $`2i+1`$ at $`-\zeta_i`$, $`\zeta_i`$ = `gm[h/2 + i]` (see the `ntt`
@@ -165,9 +175,9 @@ fn scalar_inverse(mq: &ModQ, x: u32, q: u32) -> Option<u32> {
 
 /// The scalar norm $`N_{R/\mathbb Z_q}(a)`$ of $`a`$ (size $`2^{\mathrm{logn}}`$, coefficients in
 /// $`[0,q)`$), and the per-level data when `keep` is set.
-fn descend_all(logn: u32, q: u32, a: &[u32], keep: bool) -> (u32, [u32; 2], Vec<Level>) {
+fn descend_all(logn: u32, q: u32, a: &[u32], keep: bool) -> (u32, [u32; 2], Levels) {
     let mq = ModQ::new(q);
-    let mut levels = Vec::new();
+    let mut levels = Levels(Vec::with_capacity(if keep { logn as usize } else { 0 }));
     let mut cur = a[..1usize << logn].to_vec();
     let mut lg = logn;
     while lg > 1 {
@@ -175,7 +185,7 @@ fn descend_all(logn: u32, q: u32, a: &[u32], keep: bool) -> (u32, [u32; 2], Vec<
         crate::wipe::slice(&mut cur);
         cur = norm;
         if keep {
-            levels.push(level);
+            levels.0.push(level);
         }
         lg -= 1;
     }
@@ -204,7 +214,7 @@ pub(crate) fn invert(logn: u32, q: u32, a: &[u32]) -> Option<Vec<u32>> {
         mq.reduce(a0 as u64 * ninv as u64),
         neg_mod(mq.reduce(a1 as u64 * ninv as u64), q),
     ];
-    for lvl in levels.iter().rev() {
+    for lvl in levels.0.iter().rev() {
         let logh = lvl.logh;
         let h = 1usize << logh;
         debug_assert_eq!(inv.len(), h);

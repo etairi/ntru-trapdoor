@@ -88,12 +88,14 @@
 //! loops (whose outcomes do not depend on the key) and, without the feature, key generation
 //! and the division and square roots of the expansion are variable time. Memcheck finds no
 //! branch or address on secret values in key generation, the expansion and SampPre
-//! (`tests/ctgrind.rs`). The ring arithmetic uses masks, and the reductions of signed integers
-//! modulo $`q`$ divide by nothing. The inverse reveals only whether an element is a unit.
-//! [`PreparedRqPoly::mul_ternary`] also reveals whether its operand is ternary. Secret keys,
-//! expanded keys, PRNG states and preimages are wiped on drop, and with the feature
-//! `constant-time` NTRUSolve's intermediates too. The big-integer NTRUSolve's are not:
-//! num-bigint cannot wipe its buffers (docs/security.md).
+//! (`tests/ctgrind.rs`), on x86-64 and AArch64 Linux and in builds for Apple's processors, and
+//! side-channel-toolkit's assembly checker finds none in the kernels of the macOS build
+//! (`examples/asmcheck_probes.rs`). The ring arithmetic uses masks, and the reductions of signed
+//! integers modulo $`q`$ divide by nothing. The inverse reveals only whether an element is a
+//! unit. [`PreparedRqPoly::mul_ternary`] also reveals whether its operand is ternary. Without the
+//! feature the crate claims nothing about timing attacks. Secret keys, expanded keys, PRNG states,
+//! preimages and the intermediates of an operation, NTRUSolve's included, are wiped before they
+//! are freed, with the feature `zeroize` (`tests/heap_wipe.rs`, docs/security.md).
 //!
 //! ## Features
 //!
@@ -101,12 +103,14 @@
 //!   with the same outputs as without them: the base draw's test for a tie from the sums of its
 //!   count, the constant-time comparison of [`Preimage`]s, the full-table scan of the sampler of
 //!   $`f,g`$, NTRUSolve on integers of a fixed number of words, division and square root by
-//!   integer arithmetic, and Arm's DIT. Without it these are faster and run in variable time.
+//!   integer arithmetic, and Arm's DIT. Without it these are faster and run in variable time,
+//!   and the crate claims nothing about timing attacks.
 //! - `ctgrind`: Memcheck's constant-time check (`tests/ctgrind.rs`, run under Valgrind): the
 //!   crate marks public what it reveals by design. Implies `constant-time`.
 //! - `zeroize` (default): the wiping that happens by itself, on drop and of the scratch buffers of
-//!   an operation. Explicit calls of [`zeroize::Zeroize::zeroize`] and the
-//!   [`zeroize::Zeroizing`] buffers that the API returns wipe either way.
+//!   an operation, with or without `constant-time`. Explicit calls of
+//!   [`zeroize::Zeroize::zeroize`] and the [`zeroize::Zeroizing`] buffers that the API returns
+//!   wipe either way.
 //! - `simd`: SIMD kernels chosen at run time, with the same outputs.
 //! - `parallel`: [`samp_pre_batch`] on rayon's thread pool, with the same outputs.
 //!
@@ -161,6 +165,55 @@ pub use keys::{PublicKey, SecretKey};
 pub use params::{BaseSampler, Params};
 pub use poly::{Preimage, PreparedRqPoly, RqPoly};
 pub use sign::{samp_pre, samp_pre_batch, verify};
+
+/// Kernels on secrets for side-channel-toolkit's assembly checker (`examples/asmcheck_probes.rs`),
+/// in a build with `--cfg ntru_trapdoor_asmcheck` only. Not part of the API.
+#[cfg(ntru_trapdoor_asmcheck)]
+#[doc(hidden)]
+pub mod asmcheck {
+    /// Keccak-f\[1600\], as the PRNG and SHAKE256 run it: with the feature `simd`, the kernel
+    /// that the processor allows.
+    pub fn keccak_f1600(state: &mut [u64; 25]) {
+        crate::prng::keccak_f1600(state)
+    }
+
+    /// The sampler of `f` and `g` at `Params::FALCON_1024`, the table named as a static.
+    pub fn sample_fg_falcon<P: crate::prng::Prng>(prng: &mut P, out: &mut [i16]) {
+        crate::keygen::gauss::sample_fg_static(&crate::tables::FG_FALCON1024_128, prng, out)
+    }
+
+    /// The division by integer arithmetic of the feature `constant-time`.
+    pub fn div(x: f64, y: f64) -> f64 {
+        crate::ctf64::div(x, y)
+    }
+
+    /// The square root by integer arithmetic of the feature `constant-time`.
+    pub fn sqrt(x: f64) -> f64 {
+        crate::ctf64::sqrt(x)
+    }
+
+    /// The Keccak kernel of the feature `simd` for Apple's SHA3 instructions, one state.
+    #[cfg(all(
+        feature = "simd",
+        target_arch = "aarch64",
+        target_vendor = "apple",
+        target_feature = "sha3"
+    ))]
+    pub fn keccak_f1600_sha3(state: &mut [u64; 25]) {
+        crate::simd::keccak_f1600_sha3(state)
+    }
+
+    /// The same kernel on two states, as `samp_pre_batch` runs it.
+    #[cfg(all(
+        feature = "simd",
+        target_arch = "aarch64",
+        target_vendor = "apple",
+        target_feature = "sha3"
+    ))]
+    pub fn keccak_f1600_x2_sha3(states: &mut [[u64; 25]; 2]) {
+        crate::simd::keccak_f1600_x2_sha3(states)
+    }
+}
 
 /// Low-level building blocks for tests, benchmarks and the fn-dsa parity harness.
 ///

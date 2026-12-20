@@ -184,7 +184,7 @@ impl Slots {
 /// and an exponent above 1000 is clamped, so that every value stays normal or zero and finite.
 fn approx(x: &[u32], len: usize, m: usize, start: usize, sh: u32, out: &mut [f64]) {
     // 2^(31 (j - start) - sh) for each word of the window, or 0 below 2^-1000 ([`pow2c`]).
-    let scale: Vec<f64> = (start..len)
+    let mut scale: Vec<f64> = (start..len)
         .map(|j| pow2c(31 * (j - start) as i32 - sh as i32))
         .collect();
     for (i, o) in out[..m].iter_mut().enumerate() {
@@ -203,6 +203,8 @@ fn approx(x: &[u32], len: usize, m: usize, start: usize, sh: u32, out: &mut [f64
         }
         *o = f64::from_bits(acc.to_bits() ^ (u64::from(sgn & 1) << 63));
     }
+    // the powers of a secret scale
+    crate::wipe::vec(&mut scale);
 }
 
 /// `a += b & mask` (31-bit words, stride 1, unsigned), returning the carry out.
@@ -412,7 +414,10 @@ pub(crate) fn tower(logn: u32, prof: &Profile, f: &[i16], g: &[i16]) -> Vec<Vec<
         }
         let mut tmp = vec![0u32; tlen];
         zint_rebuild_CRT(&mut out, tlen, hm, 2, true, &mut tmp);
-        crate::wipe::vec(&mut t);
+        // The tables are public: wiped as well, so that the solver frees no block with data.
+        for w in [&mut t, &mut tmp, &mut gm, &mut igm] {
+            crate::wipe::vec(w);
+        }
         levels.push(out);
     }
 
@@ -475,7 +480,8 @@ pub(crate) fn solve_traced(
         sub_masked(&mut v, &u0, mx);
         ok &= mul_small_signed(&mut v, prof.q);
         ok &= mul_small_signed(&mut u, prof.q);
-        let mut big = v.clone();
+        let mut big = Vec::with_capacity(2 * slen);
+        big.extend_from_slice(&v);
         big.extend_from_slice(&u);
         for w in [&mut xp, &mut yp, &mut u, &mut v, &mut tmp] {
             crate::wipe::vec(w);
@@ -538,6 +544,7 @@ pub(crate) fn solve_traced(
         }
         let mut tmp = vec![0u32; llen];
         zint_rebuild_CRT(&mut out, llen, m, 2, true, &mut tmp);
+        crate::wipe::vec(&mut tmp);
 
         // f and g in RNS and NTT form over slen + 2 primes, for the subtractions.
         let mut fg_ntt = Vec::new();
@@ -580,6 +587,8 @@ pub(crate) fn solve_traced(
             &mut tg,
             &mut tbf,
             &mut tbg,
+            &mut gm,
+            &mut igm,
         ] {
             crate::wipe::vec(w);
         }
@@ -589,19 +598,23 @@ pub(crate) fn solve_traced(
     for level in levels.iter_mut() {
         crate::wipe::vec(level);
     }
+    crate::wipe::drop_all(&mut levels);
     for (a, b) in slots.iter_mut() {
         a.wipe();
         b.wipe();
     }
+    crate::wipe::drop_all(&mut slots);
 
     // 4. Depth 0: one word per coefficient (prof.small[0] == 1), sign-extended.
     let sx = |w: u32| ((w << 1) as i32) >> 1;
-    let big_f: Vec<i32> = big[..n].iter().map(|&w| sx(w)).collect();
-    let big_g: Vec<i32> = big[n..2 * n].iter().map(|&w| sx(w)).collect();
+    let mut big_f: Vec<i32> = big[..n].iter().map(|&w| sx(w)).collect();
+    let mut big_g: Vec<i32> = big[n..2 * n].iter().map(|&w| sx(w)).collect();
     crate::wipe::vec(&mut big);
     if crate::ctgrind::public_bool(ok == u32::MAX) {
         Some((big_f, big_g))
     } else {
+        crate::wipe::vec(&mut big_f);
+        crate::wipe::vec(&mut big_g);
         None
     }
 }

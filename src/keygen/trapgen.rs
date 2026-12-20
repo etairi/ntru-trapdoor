@@ -134,8 +134,8 @@ fn from_fg_checked(
     if !crate::ctgrind::public_bool(passes_norm_ortho(params, ortho_sq_norm(params, f, g))) {
         return Err(KeygenReject::NormOrtho);
     }
-    // 4. f invertible modulo q; h = g / f.
-    let h = {
+    // 4. f invertible modulo q, and h = g / f.
+    let mut h = {
         let fq = Secret::new(RqPoly::from_i16(params, f).map_err(|_| KeygenReject::Input)?);
         let Some(finv) = fq.inverse() else {
             return Err(KeygenReject::NotInvertible);
@@ -144,6 +144,24 @@ fn from_fg_checked(
         let gq = Secret::new(RqPoly::from_i16(params, g).map_err(|_| KeygenReject::Input)?);
         gq.mul(&finv)
     };
+    match solve_and_expand(params, f, g) {
+        Ok((sk, ek)) => Ok((PublicKey::from_valid(params, h), sk, ek)),
+        Err(e) => {
+            // the public key of a candidate that is dropped, which nothing publishes
+            if crate::wipe::ENABLED {
+                h.zeroize();
+            }
+            Err(e)
+        }
+    }
+}
+
+/// Steps 5 to 7 of [`from_fg_checked`], for a pair `(f, g)` that passed the steps before.
+fn solve_and_expand(
+    params: &Params,
+    f: &[i16],
+    g: &[i16],
+) -> Result<(SecretKey, ExpandedKey), KeygenReject> {
     // 5. NTRUSolve. With the feature `constant-time`, on fixed-size integers in constant time
     // where a profile covers the parameters (`keygen::rns`: the same (F, G) as the big-integer
     // solver, about 9 times slower), and with big integers otherwise.
@@ -196,7 +214,7 @@ fn from_fg_checked(
         Err(Error::LeafOutOfRange) => return Err(KeygenReject::Leaf),
         Err(_) => return Err(KeygenReject::Input),
     };
-    Ok((PublicKey::from_valid(params, h), sk, ek))
+    Ok((sk, ek))
 }
 
 /// [`SecretKey::public_key`].

@@ -27,9 +27,12 @@ ntru-trapdoor is research code, version 0.2.
   feature, runs the same operations on every trial. Key generation, at `Params::PCS` and
   Falcon-1024, solves the NTRU equation on integers of a fixed number of words, with the same
   keys as without the feature. Both hold as far as native floating-point addition and
-  multiplication are constant time, and Memcheck finds no branch or memory address on secret
-  values in them (`tests/ctgrind.rs`, in CI). Without the feature key generation runs in
-  variable time: generate keys offline then. See the [security notes](docs/security.md).
+  multiplication are constant time. Memcheck finds no branch or memory address on secret values
+  in them (`tests/ctgrind.rs`, in CI, also in builds for Apple's processors), the assembly
+  checker of side-channel-toolkit finds none in their kernels, macOS builds included, and
+  dudect's test found no difference in their time on an Apple M4 and an AMD EPYC. Without the
+  feature the crate runs in variable time and claims nothing about timing attacks: generate keys
+  offline then. See the [security notes](docs/security.md).
 - **Distribution.** The sampling tables and rejection steps are exact. The floating-point error
   of the fast Fourier sampler is measured, not bounded a priori. See
   [distribution and precision](docs/precision.md).
@@ -63,9 +66,8 @@ chooses SIMD kernels at run time, with the same outputs, in the crate's only mod
 
 The environment variable `NTRU_TRAPDOOR_SCALAR` keeps the portable code.
 
-Without the `simd` feature the crate forbids `unsafe` code. Its only dependencies are `zeroize`,
-for key generation `num-bigint`, `num-integer` and `num-traits`, and with the feature
-`constant-time` `side-channel-toolkit`.
+Without the `simd` feature the crate forbids `unsafe` code. It depends on `zeroize` alone, and
+on `side-channel-toolkit` with the feature `constant-time` and on `rayon` with `parallel`.
 
 ## Constant time
 
@@ -86,12 +88,14 @@ with the processor's results, also in the expansion of a key), and it runs SampP
 generation, the expansion of a secret key and its decoding and checks with Arm's DIT set,
 through side-channel-toolkit. On an Apple M4, SampPre took 2 % less time with the feature than
 without it at `Params::PCS` and 3 % more at Falcon-1024, the expansion of a secret key
-about 10 times as long (0.52 ms against 52 µs), and key generation about 11 times as long at `Params::PCS` (66 ms against
-5.9 ms). The
+about 10 times as long (0.52 ms against 52 µs), and key generation about 12 times as long at
+`Params::PCS` (64 ms against 5.4 ms, since 0.2.2 made the solver without the feature faster). The
 feature `zeroize`, on by default, wipes secrets by itself, on drop and in the scratch buffers of
-an operation (explicit calls of `zeroize` wipe either way). Both keep the outputs: without them
-the crate is faster, runs in variable time and leaves secrets in freed memory. See the [security
-notes](docs/security.md).
+an operation, key generation's included, with or without `constant-time` (explicit calls of
+`zeroize` wipe either way, and `tests/heap_wipe.rs` checks every block that the operations on
+secrets free). Both keep the outputs. Without `constant-time` the crate is faster, runs in
+variable time and claims nothing about timing attacks, and without `zeroize` it leaves secrets in
+freed memory. See the [security notes](docs/security.md).
 
 The feature `ctgrind` (which implies `constant-time`) builds the check under Valgrind's
 Memcheck: `tools/ctgrind.sh` runs key generation, the decoding and expansion of a key and
@@ -172,11 +176,14 @@ Xeon (x86-64) table and the setup.
 
 | Operation | PCS | Falcon-1024 | PCS, `simd` | Falcon-1024, `simd` |
 |---|---|---|---|---|
-| key generation (`trapgen`) | 5.9 ms | 4.1 ms | 5.8 ms | 4.0 ms |
+| key generation (`trapgen`) | 5.4 ms | 3.9 ms | 5.1 ms | 3.6 ms |
 | sampling tree (`ExpandedKey::new`) | 52 µs | 52 µs | 49 µs | 49 µs |
 | preimage (`samp_pre`) | 135 µs | 158 µs | 127 µs | 148 µs |
 | `verify` | 20 µs | 20 µs | 9.3 µs | 9.4 µs |
 | `R_q` multiplication / inversion | 27 µs / 55 µs | 26 µs / 56 µs | 11 µs / 28 µs | 11 µs / 28 µs |
+
+Key generation as of 0.2.2 (rustc 1.100.1): its big-integer NTRUSolve wipes its buffers and
+takes about 7 % less time than the num-bigint one of 0.2.1.
 
 On the Xeon, with `simd`, a preimage takes 201 µs at `Params::PCS` against 248 µs without it,
 and Verify 10.6 µs against 42 µs. For comparison, fn-dsa 0.4.0 signs a Falcon-1024 message in

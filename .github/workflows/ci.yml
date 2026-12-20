@@ -71,6 +71,63 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - run: sudo apt-get update && sudo apt-get install -y valgrind
       - run: tools/ctgrind.sh ${{ matrix.features }}
+  ctgrind-apple:
+    # The same check of builds for Apple's processors, which Valgrind cannot run on macOS: on
+    # arm64 Linux, compiled for the M1 (rustc's target for macOS on Apple silicon) and the M4,
+    # with frame pointers as on macOS. Three features of those processors are off, which only
+    # choose instructions that Valgrind 3.22 cannot decode and that the crate's computations on
+    # secrets do not use: `dit` (with it the guard reads the DIT register directly, and without
+    # it detects DIT at run time, which Valgrind reports absent), and `rcpc` and `rcpc2` (the
+    # acquire loads of the standard library's atomics). The target is named, so that the flags
+    # reach the test program and not the build scripts, which run on the runner's processor.
+    strategy:
+      fail-fast: false
+      matrix:
+        cpu: [apple-m1, apple-m4]
+        features: [ctgrind, 'ctgrind,simd']
+    runs-on: ubuntu-24.04-arm
+    env:
+      CARGO_PROFILE_RELEASE_DEBUG: line-tables-only
+      CARGO_BUILD_TARGET: aarch64-unknown-linux-gnu
+      RUSTFLAGS: -C target-cpu=${{ matrix.cpu }} -C target-feature=-dit,-rcpc,-rcpc2 -C force-frame-pointers=yes
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - run: sudo apt-get update && sudo apt-get install -y valgrind
+      - run: tools/ctgrind.sh ${{ matrix.features }}
+  asmcheck:
+    # side-channel-toolkit's assembly checker on the kernels that run on secrets with the feature
+    # `constant-time` (examples/asmcheck_probes.rs): each must have no conditional branch, memory
+    # address or division that depends on a secret, and the leaf sampler at Falcon-1024, whose
+    # Bernoulli test is fn-dsa's lazy one, must show one. It reads every path of the compiled
+    # code, macOS builds included, which Valgrind cannot run, and on macOS with `simd` the Keccak
+    # kernels for Apple's SHA3 instructions, which no other target builds. The checker is 0.2.6,
+    # the version of the lockfile.
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            lib: so
+          - os: ubuntu-24.04-arm
+            lib: so
+          - os: macos-latest
+            lib: dylib
+    runs-on: ${{ matrix.os }}
+    env:
+      PROBES: target/release/examples/libasmcheck_probes.${{ matrix.lib }}
+      FLAGS: --cfg side_channel_toolkit_asmcheck --cfg ntru_trapdoor_asmcheck
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - run: cargo install side-channel-toolkit --version 0.2.6 --locked --features asmcheck --bin ct-asmcheck
+      - run: RUSTFLAGS="$FLAGS" cargo build --locked --release --features ctgrind --example asmcheck_probes
+      - run: ct-asmcheck "$PROBES" --clean ntru_probe_ --leaky ntru_leaky_
+      - if: matrix.os == 'macos-latest'
+        run: |
+          RUSTFLAGS="$FLAGS" cargo build --locked --release --features ctgrind,simd --example asmcheck_probes
+          ct-asmcheck "$PROBES" --clean ntru_simd_probe_
   ignored:
     # The twelve long tests (statistics, many keys, the long fn-dsa parity run), about 95 s
     # in all on an Apple M4. They run on every push rather than nightly.

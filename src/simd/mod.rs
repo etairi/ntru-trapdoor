@@ -167,6 +167,32 @@ pub(crate) fn keccak_f1600(state: &mut [u64; 25]) -> bool {
     false
 }
 
+/// The SHA3 kernel of Keccak-f\[1600\] on one state, without the dispatch, for the probes of
+/// side-channel-toolkit's assembly checker (`--cfg ntru_trapdoor_asmcheck`): on Apple's
+/// processors, whose target has the extension at compile time.
+#[cfg(all(
+    ntru_trapdoor_asmcheck,
+    target_arch = "aarch64",
+    target_vendor = "apple",
+    target_feature = "sha3"
+))]
+pub(crate) fn keccak_f1600_sha3(state: &mut [u64; 25]) {
+    // SAFETY: the target has NEON and the SHA3 extension (the `cfg` above).
+    unsafe { keccak_neon::keccak_f1600(state) }
+}
+
+/// The SHA3 kernel of Keccak-f\[1600\] on two states, as [`keccak_f1600_sha3`].
+#[cfg(all(
+    ntru_trapdoor_asmcheck,
+    target_arch = "aarch64",
+    target_vendor = "apple",
+    target_feature = "sha3"
+))]
+pub(crate) fn keccak_f1600_x2_sha3(states: &mut [[u64; 25]; 2]) {
+    // SAFETY: the target has NEON and the SHA3 extension (the `cfg` above).
+    unsafe { keccak_neon::keccak_f1600_x2(states) }
+}
+
 /// Keccak-f\[1600\] on two independent states at once, with the SHA3 extension (aarch64):
 /// `true` if it ran (then each state is permuted, as by the portable code), `false` otherwise
 /// (the states untouched). Together with [`keccak_f1600_x3`], [`keccak_f1600_x4`] and

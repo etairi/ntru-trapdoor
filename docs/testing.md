@@ -10,7 +10,11 @@ cargo clippy --all-targets -- -D warnings
 cargo docs                                         # API documentation with rendered formulas (KaTeX)
 cargo bench                                        # criterion: benches/{sign,keygen,e2e}.rs
 python3 tools/gauss_tables.py --check              # src/tables.rs against its definition (mpmath)
+tools/ctgrind.sh [ctgrind,simd]                    # Memcheck's constant-time check (Linux)
+cargo run --release --features constant-time --example timing_screen   # dudect's test, an hour
 ```
+
+The assembly checker's probes (`examples/asmcheck_probes.rs`) say how to build and check them.
 
 `cargo test` runs 146 tests: 86 unit tests, 59 integration tests in 15 files, and 1 doctest.
 Twelve more are ignored by default because they are long. `cargo test --release --
@@ -44,6 +48,22 @@ x86-64, and an ignored timing table of the Keccak kernels.
     bound, and the encodings, each re-checked by an independent computation;
   - the refusal of inconsistent trapdoors and invalid rings, the leaf windows, and the refusal of
     a Gram–Schmidt bound above `(1.17 √q)²` (security.md, "Key distribution").
+- **NTRUSolve on big integers** against the num-bigint solver of 0.2.1, which the tests keep
+  (`keygen::tests::ntru_solve_matches_reference`, more with `NTRU_TRAPDOOR_LONG=1`): on the
+  candidates of key generation, solvable or not, and on random pairs of every degree from 2 to
+  1024 at several widths and moduli. The products, squares and divisions of `keygen::bignum`
+  against num-bigint's, at the sizes where the algorithms change. Against the published 0.2.1
+  itself, a separate program compared 240,400 keys (120,200 seeds, each at both parameter sets)
+  and 1.2 million solver runs on random pairs, on an Apple M4 and an AMD EPYC, and 4000 keys with
+  the feature `constant-time`: all the same.
+- **Wiping** (`tests/heap_wipe.rs`, a program of its own with a global allocator): every block
+  that the operations on secrets free must hold zeros, with the feature `zeroize`
+  ([security notes](security.md), "Wiping").
+- **Side channels** ([security notes](security.md), "Side channels"): Memcheck's check
+  (`tests/ctgrind.rs`, in CI on x86-64 and arm64 Linux, and on builds for Apple's processors),
+  the assembly checker on the kernels (`examples/asmcheck_probes.rs`, in CI on macOS, x86-64 and
+  arm64 Linux), and dudect's test of the operations on secrets (`examples/timing_screen.rs`, by
+  hand: an hour of measurements on a quiet machine).
 - **Compiled code** (`tools/sampler_branches.py`, in CI on x86-64 and aarch64 with both
   toolchains): the optimized LLVM IR of the library, default build and `simd`, has no `switch`
   over the width-3.1 base table's entries and no conditional branch on a comparison with them.
@@ -77,9 +97,9 @@ Without the `simd` feature:
 
 | Operation | M4, PCS | M4, Falcon-1024 | Xeon, PCS | Xeon, Falcon-1024 |
 |---|---|---|---|---|
-| TrapGen (fresh seed per iteration) | 5.86 ms | 4.11 ms | 9.35 ms | 6.71 ms |
+| TrapGen (fresh seed per iteration) | 5.40 ms | 3.86 ms | 9.35 ms | 6.71 ms |
 | `trapgen_expanded` (TrapGen and the expanded key) | 5.90 ms | 4.06 ms | 9.32 ms | 6.81 ms |
-| NTRUSolve, one solve | 4.56 ms | 2.56 ms | 7.20 ms | 4.38 ms |
+| NTRUSolve, one solve | 4.21 ms | 2.41 ms | 7.20 ms | 4.38 ms |
 | `ExpandedKey::new` for a generated or decoded key | 51.9 µs | 52.1 µs | 82.5 µs | 82.4 µs |
 | `ExpandedKey::new` for a `from_parts` key (validation included) | 118 µs | 117 µs | 203 µs | 203 µs |
 | SampPre, one call | 135 µs | 158 µs | 248 µs | 277 µs |
@@ -107,7 +127,7 @@ With the `simd` feature, the same outputs:
 
 | Operation, with `simd` | M4, PCS | M4, Falcon-1024 | Xeon, PCS | Xeon, Falcon-1024 |
 |---|---|---|---|---|
-| TrapGen (fresh seed per iteration) | 5.77 ms | 3.98 ms | 8.93 ms | 6.28 ms |
+| TrapGen (fresh seed per iteration) | 5.11 ms | 3.65 ms | 8.93 ms | 6.28 ms |
 | `ExpandedKey::new` for a generated or decoded key | 48.7 µs | 49.3 µs | 78.5 µs | 78.7 µs |
 | `ExpandedKey::new` for a `from_parts` key (validation included) | 80.5 µs | 79.9 µs | 121 µs | 121 µs |
 | SampPre, one call | 127 µs | 148 µs | 201 µs | 229 µs |
@@ -124,10 +144,12 @@ With the `simd` feature, the same outputs:
 | secret-key decoding, validation included | 38.6 µs | 36.6 µs | 54.7 µs | 51.3 µs |
 | SHAKE256, 64 KiB of output | 79.6 µs | | 124 µs | |
 
-On the M4 the TrapGen rows of both tables are medians of three runs of a separate timing
-program (21 batches of 10 keys each), because criterion's TrapGen figures moved by 5 % with the
-load there. With `simd` on x86-64 SampPre runs its x86-64-v3 copy, so building with
-`-C target-cpu=x86-64-v3` is no longer needed for it.
+The M4's TrapGen and NTRUSolve rows are those of 0.2.2, whose big-integer NTRUSolve runs on the
+crate's own big integers and wipes them: criterion medians of five rounds alternated with 0.2.1 (two
+with `simd`), rustc 1.100.1, 2026-12-20, in which 0.2.1 took 5.77 ms and 4.56 ms at `Params::PCS`,
+4.09 ms and 2.60 ms at `Params::FALCON_1024`, and with `simd` 5.57 ms and 3.88 ms for TrapGen. The
+other rows of key generation, and the Xeon's, are 0.2.1's. With `simd` on x86-64 SampPre runs its
+x86-64-v3 copy, so building with `-C target-cpu=x86-64-v3` is no longer needed for it.
 
 On a Google Axion (Neoverse V2, a c4a-standard-4 VM with 4 cores, Ubuntu 24.04) SampPre takes
 203 µs at `Params::PCS` and 226 µs at Falcon-1024 without `simd`, and 193 µs and 216 µs with
@@ -159,10 +181,13 @@ fn-dsa's verifying key stores `h` in its NTT representation, not in coefficient 
 
 ## Limitations of the testing
 
-- On x86-64 (the Xeon above, Ubuntu 24.04, rustc 1.100.0) the whole suite passes, the long tests
-  and the parity tests against fn-dsa included, for the default target. The unit, known-answer
-  and parity tests also pass with `-C target-cpu=native`, with and without `simd`. Other x86-64
-  processors and compilers have not been tested.
+- CI runs the whole suite, the parity tests against fn-dsa included, with rustc 1.95.0 (the
+  MSRV) and stable, on x86-64 Linux and Windows, arm64 Linux and macOS (GitHub's runners),
+  with the default features, `simd`, `constant-time` and without default features, and the long
+  tests on x86-64 Linux. The figures above come from an Intel Xeon and an Apple M4, and the checks
+  of 0.2.2 also ran on an AMD EPYC (Zen 3, rustc 1.100.0): the heap test, Memcheck, the assembly
+  checker, the timing screen and the comparison with the keys of 0.2.1. Other processors and
+  compilers have not been tested.
 - With the `simd` feature the whole suite passes, the long tests included, on the Xeon
   (AVX-512, AVX2, BMI1, BMI2), on the M4 (NEON and SHA3) and on a Google Axion (Neoverse V2,
   NEON, and SHA3 in the Keccak kernels of the batches), and again with `NTRU_TRAPDOOR_SCALAR`
@@ -171,8 +196,9 @@ fn-dsa's verifying key stores `h` in its NTT representation, not in coefficient 
   directly against the portable code, on random values and on extreme ones (0, 1 and p − 1,
   signed zeros in the FFT, states with distinct lanes in Keccak). Two dispatch paths were not
   run end to end: an x86-64 processor with AVX2 but without AVX-512 (whose kernels the Xeon
-  tests directly) and one without AVX2 (imitated with `NTRU_TRAPDOOR_SCALAR`). No AMD processor
-  was tested.
-- At the MSRV, rustc 1.95.0, the suite passes on the M4, with and without `simd`, and the
-  library type-checks for x86-64 with `simd,parallel`. The x86-64 tests ran with rustc 1.100.0
-  only.
+  tests directly) and one without AVX2 (imitated with `NTRU_TRAPDOOR_SCALAR`).
+- The checks of side channels and wiping see what they see on the machines and builds that they
+  ran on. Memcheck checks the paths that a run takes, on Linux. The assembly checker reads every
+  path, macOS builds included, but of kernels only. The timing screen measures two machines, at
+  the resolution of their clocks. The heap test reads freed memory, not the stack or registers
+  ([security notes](security.md), "Side channels" and "Wiping").

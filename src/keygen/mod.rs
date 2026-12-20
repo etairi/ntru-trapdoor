@@ -25,11 +25,14 @@
 //! the rejection loop reveals only the outcomes of the dropped candidates (docs/security.md, "Key
 //! generation"). Without it, the binary-search CDT and the big-integer solver leak timing.
 //!
-//! Submodules: `gauss` ($`f,g`$ sampler), `gs` (the norms), `bigpoly` (Kronecker products,
-//! field norm, lift, exact NTRU equation), `flat` (the allocation-free limb arithmetic of the
-//! Babai reduction), `xgcd` (Lehmer), `solve` (NTRUSolve on big integers), `rns` (NTRUSolve in
-//! constant time), `trapgen` (the candidate loop, `public_key`, `validate`).
+//! Submodules: `gauss` ($`f,g`$ sampler), `gs` (the norms), `bignum` (big integers whose
+//! buffers are wiped), `flat` (polynomials on fixed-width limbs: Kronecker products, field norm,
+//! lift, the arithmetic of the Babai reduction), `xgcd` (Lehmer), `solve` (NTRUSolve on big
+//! integers), `rns` (NTRUSolve in constant time), `trapgen` (the candidate loop, `public_key`,
+//! `validate`), and for the tests `bigpoly` (the same arithmetic on num-bigint).
 
+mod bignum;
+#[cfg(test)]
 pub(crate) mod bigpoly;
 mod flat;
 pub(crate) mod gauss;

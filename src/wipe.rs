@@ -29,6 +29,18 @@ pub(crate) fn vec<Z: DefaultIsZeroes>(v: &mut Vec<Z>) {
     }
 }
 
+/// Drops the elements of `v` in place, which wipes those that wipe on drop, then zeroes its
+/// whole buffer, with the feature: for a vector of values that own buffers of their own (their
+/// pointers, lengths and the fields that they do not wipe), or whose elements were copied out.
+/// Without the feature it only empties `v`.
+#[inline]
+pub(crate) fn drop_all<T>(v: &mut Vec<T>) {
+    v.clear();
+    if ENABLED {
+        v.spare_capacity_mut().zeroize();
+    }
+}
+
 /// A value wiped on drop by its own `Zeroize`, with the feature: [`zeroize::Zeroizing`] for the
 /// temporaries of an operation.
 pub(crate) struct Secret<T: Zeroize>(T);

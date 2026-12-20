@@ -4,6 +4,77 @@ All notable changes to this crate. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); the crate follows
 [Semantic Versioning](https://semver.org/).
 
+## [0.2.2] - 2026-12-20
+
+Every output is that of 0.2.1, with and without the features: keys, preimages and encodings.
+Key generation gave the keys of 0.2.1 on 240,400 keys of the two parameter sets, and 4000 with
+the feature `constant-time`, and the big-integer NTRUSolve its solutions on 1.2 million random
+pairs of every degree from 2 to 1024, solvable or not (an Apple M4 and an AMD EPYC).
+
+### Fixed
+
+- **Wiping without the feature `constant-time`.** Key generation solved the NTRU equation with
+  num-bigint, which cannot wipe its buffers, and left the solver's intermediates in freed memory,
+  with or without the feature `zeroize`: the field norms of `f` and `g`, the resultants, the
+  Bézout coefficients, the products and the partial solutions of every level. The solver now runs
+  on the crate's own big integers (`keygen::bignum`, schoolbook and Karatsuba products and
+  squares, and long division), in buffers that are allocated at their final length and wiped
+  when dropped, as are its limb buffers and the `f64` buffers and quotients of its Babai
+  reduction. Key generation takes about 6 % less time than on num-bigint, its wipes included:
+  on an Apple M4, 5.40 ms against 5.77 ms at `Params::PCS` and 3.86 ms against 4.09 ms at
+  `Params::FALCON_1024`, and NTRUSolve 4.21 ms against 4.56 ms and 2.41 ms against 2.60 ms
+  (criterion medians of five rounds alternated with 0.2.1), and with `simd` 5.11 ms against
+  5.57 ms and 3.65 ms against 3.88 ms. num-bigint, num-integer and num-traits are no longer
+  dependencies of the library, only of its tests, which keep the num-bigint solver as their
+  oracle.
+- **Wiping with the feature `constant-time`.** The constant-time NTRUSolve, whose intermediates
+  0.2.1 documented as wiped, left some in freed memory: the powers of its secret scale in every
+  approximation of `(F, G)`, the scratch of its CRT, a copy of `q v` that a growing vector freed,
+  and the solution of a candidate that fails. They are wiped now.
+- **Other values left in freed memory**, now wiped: the public key of a candidate that a later
+  check of key generation rejects, and in `samp_pre_batch` with the feature `simd` the PRNGs of a
+  group, which were moved out of their vector and left a copy of each Keccak state in its buffer.
+  The vectors that hold other vectors (their pointers and lengths) are zeroed too, and the top
+  bits of the table of the sampler of `f` and `g`, public, are kept on the stack.
+- **Documentation.** Without the feature `constant-time` the crate claims nothing about timing
+  attacks: the manifest and `docs/security.md` said that "the measures that cost nothing stay"
+  without it. The note on the dependencies in the manifest pointed to design notes that the
+  repository does not hold. `docs/testing.md` said that the x86-64 tests ran with rustc 1.100.0
+  only and that no AMD processor was tested.
+
+### Added
+
+- `tests/heap_wipe.rs`: a global allocator reads every block that key generation, the encoding,
+  decoding, checks and expansion of a secret key, SampPre, `samp_pre_batch`, the big-integer
+  NTRUSolve and a product by a secret ternary polynomial free, at both parameter sets, and the
+  test fails if one holds a nonzero byte, or, without the feature `zeroize`, if none does.
+- Memcheck's constant-time check of builds for Apple's processors, which Valgrind cannot run on
+  macOS: on arm64 Linux, compiled for the M1 (rustc's target for macOS on Apple silicon) and the
+  M4, with and without `simd` (CI job `ctgrind-apple`). It passes.
+- `examples/asmcheck_probes.rs` and the CI job `asmcheck`: side-channel-toolkit's assembly
+  checker reads the compiled kernels of the computations on secrets (the leaf sampler, the
+  sampler of `f` and `g`, the FFT, Keccak, and the division and square root of key generation)
+  for branches, addresses and divisions that depend on secrets, on every path, on macOS, x86-64
+  Linux and arm64 Linux, and on macOS with `simd` the Keccak kernels for Apple's SHA3
+  instructions, which Memcheck never runs. Every probe is as expected, and the leaf sampler at
+  Falcon-1024, documented as variable time, is reported.
+- `examples/timing_screen.rs`: dudect's test, through side-channel-toolkit's `timing`, of the
+  decoding and checks of a secret key, its expansion, SampPre, key generation on a candidate, a
+  product by a secret ternary polynomial and the comparison of preimages, with the feature
+  `constant-time`, against random keys, against a second fixed key and as its own control. On
+  an Apple M4 with DIT set and on an AMD EPYC, no test found a difference, down to 0.1 % to 1 %
+  of a call in most tests, and the big-integer NTRUSolve, documented as variable time, was
+  flagged on both (`docs/security.md`, "Measured timing").
+
+### Changed
+
+- side-channel-toolkit 0.2.6, the latest release (was 0.1): its `dit` and `ctgrind` are those of
+  0.1, and it is a dev-dependency too, for the timing screen.
+- In `Cargo.lock`, for the tests and benchmarks only (criterion's dependencies): serde_json
+  1.0.157, against vulnerabilities that cargo-deny reported in 1.0.151 (RUSTSEC-2026-0649, 0650
+  and 0659), and serde 1.0.230 and pin-project-lite 0.2.19, whose versions in the lockfile were
+  yanked. None of them is a dependency of the library.
+
 ## [0.2.1] - 2026-11-30
 
 Every output is that of 0.2.0, with and without the features: keys, preimages and encodings.

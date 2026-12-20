@@ -504,7 +504,7 @@ macro_rules! keccak_f1600_body {
 /// BMI2, LZCNT and POPCNT (`andn`, `rorx`), and on Apple's aarch64 processors the SHA3
 /// extension. Otherwise aarch64 runs the textbook form ([`keccak_f1600_textbook`]).
 #[inline]
-fn keccak_f1600(state: &mut [u64; 25]) {
+pub(crate) fn keccak_f1600(state: &mut [u64; 25]) {
     #[cfg(all(feature = "simd", any(target_arch = "x86_64", target_arch = "aarch64")))]
     if crate::simd::keccak_f1600(state) {
         return;
@@ -1032,6 +1032,7 @@ pub(crate) fn shake256_parallel<const N: usize>(msgs: &[&[u8]], out: &mut [[u8; 
     for b in blocks.iter_mut() {
         wipe::slice(b);
     }
+    wipe::drop_all(&mut blocks);
 }
 
 /// The streams SHAKE256(`seeds[i]`) (seeds of the same length), with their first `blocks`
@@ -1040,21 +1041,23 @@ pub(crate) fn shake256_parallel<const N: usize>(msgs: &[&[u8]], out: &mut [[u8; 
 /// copied into the PRNGs, which wipe them on drop, and their vector is wiped (the feature
 /// `zeroize`).
 pub(crate) fn squeeze_streams(seeds: &[&[u8]], blocks: usize) -> Vec<Shake256Prng> {
-    let (mut states, pre) = shake256_many(seeds, blocks);
+    let (mut states, mut pre) = shake256_many(seeds, blocks);
     let prngs = states
         .iter()
-        .zip(pre)
+        .zip(pre.iter_mut())
         .map(|(&state, pre)| Shake256Prng {
             state,
             buf: [0u8; RATE],
             ptr: RATE,
-            pre,
+            pre: core::mem::take(pre),
             pre_at: 0,
         })
         .collect();
     for st in states.iter_mut() {
         wipe::slice(st);
     }
+    // the blocks moved into the PRNGs: what is left are the vectors' places
+    wipe::drop_all(&mut pre);
     prngs
 }
 
