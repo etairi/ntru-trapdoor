@@ -129,7 +129,27 @@ fn target(params: &Params) -> RqPoly {
     RqPoly::from_coeffs(params, &c).expect("canonical coefficients")
 }
 
+/// The operations once, outside the spans. With the feature `simd` the first calls decide which
+/// kernels the processor runs, once per process, and on Windows each decision reads
+/// `NTRU_TRAPDOOR_SCALAR` through a block that holds the variable's name in UTF-16, public, which
+/// the standard library frees as it is. With the feature `parallel` the first batch starts rayon's
+/// threads, whose setup frees blocks of its own.
+fn warm_up() {
+    for params in [Params::PCS, Params::FALCON_1024] {
+        let (_, sk) = trapgen(&params, &[0xee; 32]).expect("trapgen");
+        let ek = ExpandedKey::new(&sk).expect("a valid key");
+        let t = target(&params);
+        drop(samp_pre(&ek, &t, &[0xee; 32]).expect("a preimage"));
+        let seeds = [[0xef; 32]; 4];
+        let items: Vec<(&RqPoly, &[u8; 32])> = seeds.iter().map(|s| (&t, s)).collect();
+        drop(samp_pre_batch(&ek, &items));
+        let a = t.prepare();
+        drop(a.mul_ternary(&RqPoly::from_coeffs(&params, &vec![1; params.n()]).unwrap()));
+    }
+}
+
 fn spans() -> Vec<Span> {
+    warm_up();
     let mut out = Vec::new();
     for params in [Params::PCS, Params::FALCON_1024] {
         let name = params.name;
@@ -177,9 +197,6 @@ fn spans() -> Vec<Span> {
         }));
         let seeds: Vec<[u8; 32]> = (0..8u8).map(|s| [s ^ 0xa5; 32]).collect();
         let items: Vec<(&RqPoly, &[u8; 32])> = seeds.iter().map(|s| (&t, s)).collect();
-        // Once outside the span: with the feature `parallel` the first call starts rayon's
-        // threads, whose setup frees blocks of its own.
-        drop(samp_pre_batch(&ek, &items));
         // The vector of the results is the caller's: the preimages in it are dropped (and wipe
         // themselves) in the span, and its buffer outside it.
         let mut results = Vec::new();

@@ -69,7 +69,9 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
-      - run: sudo apt-get update && sudo apt-get install -y valgrind
+      # A failing third-party source of the runner (as packages.microsoft.com, 403, on
+      # 2026-12-20) must not stop the install from Ubuntu's own.
+      - run: (sudo apt-get update || true) && sudo apt-get install -y valgrind
       - run: tools/ctgrind.sh ${{ matrix.features }}
   ctgrind-apple:
     # The same check of builds for Apple's processors, which Valgrind cannot run on macOS: on
@@ -94,7 +96,9 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
-      - run: sudo apt-get update && sudo apt-get install -y valgrind
+      # A failing third-party source of the runner (as packages.microsoft.com, 403, on
+      # 2026-12-20) must not stop the install from Ubuntu's own.
+      - run: (sudo apt-get update || true) && sudo apt-get install -y valgrind
       - run: tools/ctgrind.sh ${{ matrix.features }}
   asmcheck:
     # side-channel-toolkit's assembly checker on the kernels that run on secrets with the feature
